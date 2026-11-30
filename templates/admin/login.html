@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% set active = 'admin' %}
+{% block title %}后台登录 · {{ app_title }}{% endblock %}
+{% block heading %}后台登录{% endblock %}
+
+{% block content %}
+{% if error %}
+<div class="notice notice-error">{{ error }}</div>
+{% endif %}
+<form class="card login-card" method="post" action="/admin/login">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label class="field">
+    <span>后台口令</span>
+    <input type="password" name="password" autofocus autocomplete="current-password" required>
+  </label>
+  <p class="muted small">
+    首次启动时系统随机生成口令并打印在服务终端；之后可在 <code>data/.admin_password</code> 查看。
+  </p>
+  <button type="submit" class="primary">登录</button>
+</form>
+{% endblock %}

@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% set active = 'results' %}
+{% block title %}分析结果 · {{ app_title }}{% endblock %}
+{% block heading %}分析结果{% endblock %}
+
+{% block topbar_extra %}
+<form class="inline-filter" method="get" action="/results">
+  <select name="status">
+    <option value="">全部状态</option>
+    <option value="pending" {% if status_filter == 'pending' %}selected{% endif %}>排队中</option>
+    <option value="running" {% if status_filter == 'running' %}selected{% endif %}>处理中</option>
+    <option value="done" {% if status_filter == 'done' %}selected{% endif %}>已完成</option>
+    <option value="failed" {% if status_filter == 'failed' %}selected{% endif %}>失败</option>
+  </select>
+  <button type="submit" class="ghost">筛选</button>
+  <a class="ghost" href="/export/zip">导出全部（ZIP）</a>
+</form>
+{% endblock %}
+
+{% block content %}
+{% if tasks %}
+<div class="table-scroll">
+<table class="table table-results">
+  <colgroup>
+    <col class="w-id">
+    <col class="w-title">
+    <col class="w-status">
+    <col class="w-attach">
+    <col class="w-num">
+    <col class="w-time">
+    <col class="w-duration">
+    <col class="w-ops">
+  </colgroup>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>案件名称</th>
+      <th>状态</th>
+      <th>附件</th>
+      <th>脱敏</th>
+      <th>提交时间</th>
+      <th>耗时</th>
+      <th>操作</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for task in tasks %}
+    <tr data-task-id="{{ task.id }}">
+      <td class="mono">{{ task.id }}</td>
+      <td class="col-title">
+        <a href="/results/{{ task.id }}" class="title-link" title="{{ task.title }}">{{ task.title }}</a>
+        {% if task.note %}<div class="muted small note-clamp" title="{{ task.note }}">{{ task.note }}</div>{% endif %}
+      </td>
+      <td><span class="badge badge-{{ task.status }}">{{ status_text[task.status] }}</span></td>
+      <td class="small">
+        {% for att in task.attachments %}
+          <div class="att-line">
+            <span class="att-name" title="{{ att.filename }}">{{ att.filename }}</span>
+            {% if att.extract_status != 'ok' %}
+              <span class="badge badge-{{ att.extract_status }}">{{ extract_text[att.extract_status] }}</span>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </td>
+      <td class="mono">{{ task.redaction_count }}</td>
+      <td class="small nowrap">{{ task.created_at | short_dt }}</td>
+      <td class="small nowrap">{{ task.duration }}</td>
+      <td class="nowrap">
+        <div class="row-actions">
+          <a class="ghost" href="/results/{{ task.id }}">详情</a>
+          {% if task.has_report %}
+          <a class="ghost" href="/export/task/{{ task.id }}/combined.docx"
+             title="导出三个阶段的分析结果（Word）">导出</a>
+          {% else %}
+          <span class="ghost ghost-disabled" title="该任务还没有分析结果，暂无可导出的内容">导出</span>
+          {% endif %}
+          {% if task.status == 'failed' %}
+          <form method="post" action="/tasks/{{ task.id }}/retry">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="next_url" value="/results/{{ task.id }}">
+            <button type="submit">重试</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted small">共 {{ tasks|length }} 条{% if status_filter %}（筛选：{{ status_text.get(status_filter, status_filter) }}）{% endif %}</p>
+{% else %}
+<div class="empty">
+  <p>还没有分析记录。</p>
+  <a class="primary" href="/">去提交第一份文件</a>
+</div>
+{% endif %}
+{% endblock %}

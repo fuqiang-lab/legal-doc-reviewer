@@ -1,0 +1,135 @@
+"""提交页与提交接口。"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse
+
+from app import models
+from app.database import get_session
+from app.routes import web
+from app.services import redact_rules
+from app.services.extract import is_supported
+from app.services.queue_worker import get_worker
+
+router = APIRouter()
+
+MAX_FILES = 10
+MAX_SIZE_MB = 40
+MAX_SIZE = MAX_SIZE_MB * 1024 * 1024
+
+
+@router.get("/", response_class=HTMLResponse)
+def index(request: Request) -> HTMLResponse:
+    return web.render(
+        request,
+        "submit.html",
+        active="submit",
+        max_files=MAX_FILES,
+        max_size_mb=MAX_SIZE_MB,
+    )
+
+
+@router.post("/submit")
+async def submit(
+    request: Request,
+    files: list[UploadFile] = File(default=[]),
+    title: str = Form(default=""),
+    csrf_token: str = Form(default=""),
+):
+    if not web.check_csrf(request, csrf_token):
+        response = web.render(
+            request, "submit.html", status_code=400, active="submit",
+            max_files=MAX_FILES, max_size_mb=MAX_SIZE_MB,
+        )
+        web.add_flash(response, "页面已过期，请刷新后重新提交。", "error")
+        return response
+
+    ip = web.client_ip(request)
+    allowed, _remaining = web.submit_limiter.allow(ip)
+    if not allowed:
+        response = web.render(
+            request, "submit.html", status_code=429, active="submit",
+            max_files=MAX_FILES, max_size_mb=MAX_SIZE_MB,
+        )
+        web.add_flash(response, "提交过于频繁，请稍后再试。", "error")
+        return response
+
+    real_files = [f for f in files if f and f.filename]
+    if not real_files:
+        response = RedirectResponse(url="/", status_code=303)
+        web.add_flash(response, "没有收到文件，请重新选择。", "error")
+        return response
+    if len(real_files) > MAX_FILES:
+        response = RedirectResponse(url="/", status_code=303)
+        web.add_flash(response, f"一次最多上传 {MAX_FILES} 个文件。", "error")
+        return response
+
+    unsupported = [f.filename for f in real_files if not is_supported(f.filename)]
+    if unsupported:
+        response = RedirectResponse(url="/", status_code=303)
+        web.add_flash(response, "不支持的文件类型：" + "、".join(unsupported), "error")
+        return response
+
+    session = get_session()
+    try:
+        task = models.Task(
+            title=(title or "").strip()[:200] or "（未命名任务）",
+            status=models.TASK_PENDING,
+            client_ip=ip,
+        )
+        session.add(task)
+        session.commit()
+        task.title = task.title if title.strip() else f"分析任务 #{task.id}"
+        session.commit()
+        task_id = task.id
+
+        saved: list[int] = []
+        for upload in real_files:
+            target = web.attachment_path(task_id, upload.filename or "未命名")
+            size = 0
+            try:
+                with target.open("wb") as fh:
+                    while True:
+                        chunk = await upload.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > MAX_SIZE:
+                            raise ValueError("文件过大")
+                        fh.write(chunk)
+            except Exception as exc:  # noqa: BLE001
+                target.unlink(missing_ok=True)
+                session.add(
+                    models.Attachment(
+                        task_id=task_id,
+                        filename=upload.filename or "未命名",
+                        stored_path=None,
+                        size=0,
+                        mime="",
+                        extract_status=models.EXTRACT_FAILED,
+                        extract_error=f"保存失败：{type(exc).__name__}: {exc}",
+                    )
+                )
+                session.commit()
+                continue
+
+            att = models.Attachment(
+                task_id=task_id,
+                filename=upload.filename or "未命名",
+                stored_path=str(target),
+                size=size,
+                mime=upload.content_type or "",
+                extract_status=models.EXTRACT_OK,
+            )
+            session.add(att)
+            session.commit()
+            saved.append(att.id)
+    finally:
+        session.close()
+
+    get_worker().enqueue(task_id)
+
+    response = RedirectResponse(url=f"/results/{task_id}", status_code=303)
+    web.add_flash(response, f"已提交 {len(saved)} 个文件，任务 #{task_id} 已进入队列。", "success")
+    return response

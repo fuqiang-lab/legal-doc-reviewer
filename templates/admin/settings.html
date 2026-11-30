@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% set active = 'admin' %}
+{% block title %}后台配置 · {{ app_title }}{% endblock %}
+{% block heading %}后台配置{% endblock %}
+
+{% block topbar_extra %}
+<div class="topbar-actions">
+  <a class="ghost" href="/admin/models">模型配置</a>
+  <a class="ghost" href="/admin/tasks">任务管理</a>
+  <a class="ghost" href="/admin/prompts">提示词</a>
+  <a class="ghost" href="/admin/redaction">脱敏规则</a>
+  <a class="ghost" href="/admin/logout">退出</a>
+</div>
+{% endblock %}
+
+{% block content %}
+
+{% if key_error %}
+<div class="notice notice-error"><strong>API Key 无法解密：</strong>{{ key_error }}</div>
+{% endif %}
+
+{% if rules_errors %}
+<div class="notice notice-error">
+  <strong>脱敏规则文档有 {{ rules_errors|length }} 处问题（当前生效 {{ rules_count }} 条）：</strong>
+  <ul>{% for e in rules_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+  <a class="ghost" href="/admin/redaction">去修正规则</a>
+</div>
+{% endif %}
+
+<form class="card" method="post" action="/admin">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2>全局运行参数</h2>
+  <p class="muted small">
+    模型的接口地址、模型名、API Key 已独立到
+    <a href="/admin/models">模型配置</a>（可配置多个并切换激活）。
+    这里只保留与并发、脱敏、存原件有关的全局行为。
+  </p>
+
+  <div class="grid-2">
+    <label class="field">
+      <span>并发数 max_workers（1 = 严格串行；对所有模型生效）</span>
+      <input type="number" name="max_workers" value="{{ cfg.max_workers }}" min="1" max="16">
+    </label>
+  </div>
+
+  <label class="field checkbox">
+    <input type="checkbox" name="redact_enabled" {% if cfg.redact_enabled %}checked{% endif %}>
+    <span>启用脱敏（强烈建议保持开启；关闭后敏感信息会进入模型请求）</span>
+  </label>
+  <label class="field checkbox">
+    <input type="checkbox" name="store_original" {% if cfg.store_original %}checked{% endif %}>
+    <span>保存上传原件（关闭后不落盘，但导出将缺少附件原件）</span>
+  </label>
+
+  <h3 class="sub-head">法规库</h3>
+  <p class="muted small">
+    法规库是 <code>legal_basis</code> 阶段唯一的权威来源：报告里的法条原文从这里取，
+    模型编造的条文会被库中原文替换，查不到的会标注「待核实」。
+    法规库<strong>不放在本项目目录内</strong>，可供多个应用共用；此处配置它的绝对路径。
+  </p>
+
+  <label class="field">
+    <span>法规库目录（含 <code>_index.json</code> 的目录，如 <code>D:\LawData\lawdb</code>）</span>
+    <input type="text" name="law_md_dir" value="{{ law_dir_text }}"
+           placeholder="D:\LawData\lawdb" spellcheck="false">
+  </label>
+
+  {% if law_dir_from_env %}
+  <div class="notice notice-warn">
+    已由环境变量 <code>LDR_LAW_MD_DIR</code> 指定法规库位置，环境变量优先级高于此处配置；
+    下方状态按环境变量指向的目录显示。
+  </div>
+  {% endif %}
+
+  {% if law_info.ok %}
+  <p class="small">
+    <strong class="text-ok">当前法规库可用</strong>：{{ law_info.laws }} 部法、{{ law_info.articles }} 条条文
+    <br><span class="muted"><code>{{ law_info.path }}</code></span>
+    {% for w in law_info.warnings %}
+    <br><span class="text-warn">注意：{{ w }}</span>
+    {% endfor %}
+  </p>
+  {% elif law_dir_text or law_dir_from_env %}
+  <p class="small text-danger">
+    <strong>当前法规库不可用：</strong>{{ law_info.error }}
+    <br>此时报告仍会生成，但所有法条引用都会标注「库中无法核验」。
+  </p>
+  {% else %}
+  <p class="small text-warn">
+    <strong>尚未配置法规库。</strong>
+    不配置也能生成报告，但法条引用只能由模型「凭记忆」给出，全部标注待核实，风险较高。
+  </p>
+  {% endif %}
+
+  <div class="btn-row">
+    <button type="submit" class="primary">保存配置</button>
+  </div>
+</form>
+
+<form class="card" method="post" action="/admin/test-connection">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2>连接测试</h2>
+  <p class="muted small">
+    会向<strong>当前激活的模型</strong>发一次最小请求（不计入任务，消耗极少量 token）。
+    {% if active_model %}
+    当前激活：<strong>{{ active_model.name }}</strong>（{{ active_model.model }} @ {{ active_model.api_url }}）
+    {% else %}
+    <span class="text-danger">当前没有激活模型。</span>
+    {% endif %}
+  </p>
+  <button type="submit" class="ghost">测试连接</button>
+</form>
+
+<div class="card card-soft">
+  <h2>脱敏规则</h2>
+  <p class="muted small">
+    规则保存在 Markdown 文档 <code>{{ rules_path }}</code>，可在「脱敏规则」页面直接编辑，保存后立即生效。
+  </p>
+  <p class="small">
+    <strong>能力边界：</strong>规则覆盖身份证、手机号、银行卡、统一社会信用代码、车牌、邮箱、地址等结构化信息；
+    <strong>人名、公司名不做替换</strong>，否则会摧毁法律语义。脱敏不能替代人工审核。
+  </p>
+  <a class="ghost" href="/admin/redaction">编辑脱敏规则</a>
+</div>
+{% endblock %}

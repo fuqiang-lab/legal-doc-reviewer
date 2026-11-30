@@ -1,0 +1,93 @@
+"""全局路径与常量。
+
+数据目录可用环境变量 ``LDR_DATA_DIR`` 覆盖（测试用 conftest 指向 tmp_path，
+保证测试绝不触碰真实 data/）。所有路径都是"挂载时求值"，不要在模块级缓存成常量之后再改环境变量。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+APP_NAME = "legal-doc-reviewer"
+APP_TITLE = "法律文档分析系统"
+VERSION = "0.1.0"
+
+# 项目根目录（本文件在 app/ 下）
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+HOST = "0.0.0.0"
+PORT = 8030
+
+# 依赖声明集中在 pyproject.toml，这里只做 check 用的"必须能导入"清单
+REQUIRED_MODULES = [
+    ("fastapi", "fastapi"),
+    ("uvicorn", "uvicorn"),
+    ("sqlalchemy", "sqlalchemy"),
+    ("jinja2", "jinja2"),
+    ("httpx", "httpx"),
+    ("pymupdf", "pymupdf"),  # 注意：用 import pymupdf，不用已弃用的 fitz
+    ("docx", "python-docx"),
+    ("PIL", "pillow"),
+    ("multipart", "python-multipart"),
+    ("cryptography", "cryptography"),
+]
+
+# LibreOffice 可执行文件候选名（Windows/Linux 通用）
+SOFFICE_NAMES = ("soffice", "soffice.exe")
+
+SOFFICE_MISSING_HINT = (
+    "缺少 LibreOffice，无法解析 .doc；"
+    "Windows 可执行 winget install --id TheDocumentFoundation.LibreOffice -e"
+)
+
+
+def data_dir() -> Path:
+    """数据根目录，每次调用重新读取环境变量。"""
+    raw = os.environ.get("LDR_DATA_DIR")
+    return Path(raw).expanduser().resolve() if raw else (BASE_DIR / "data")
+
+
+def db_path() -> Path:
+    return data_dir() / "app.db"
+
+
+def attachments_dir() -> Path:
+    return data_dir() / "attachments"
+
+
+def temp_dir() -> Path:
+    return data_dir() / "temp"
+
+
+def encryption_key_path() -> Path:
+    return data_dir() / ".encryption_key"
+
+
+def ensure_dirs() -> None:
+    """创建所有运行期目录（幂等）。"""
+    for p in (data_dir(), attachments_dir(), temp_dir()):
+        p.mkdir(parents=True, exist_ok=True)
+
+
+def db_url() -> str:
+    return f"sqlite:///{db_path().as_posix()}"
+
+
+def law_md_dir() -> Path | None:
+    """法规库 Markdown 目录（后台配置，也接受 ``LDR_LAW_MD_DIR`` 环境变量）。
+
+    法规库是**多个应用共用的外部资源**，不随本项目发布，路径在后台「全局配置」
+    里设置并存入数据库，因此:
+
+    * 未配置（或环境变量与配置都为空）时返回 ``None`` —— 检索一律判为
+      「库未建立」，报告中的引用全部标「待核实」，不会把未核验的引用当已确认；
+    * 环境变量优先，方便在测试与容器里临时覆盖而不用改数据库。
+
+    本函数只做路径解析，不检查目录是否存在；存在性由 ``law_index.load_index``
+    判断（它读不到索引就返回空字典）。
+    """
+    raw = os.environ.get("LDR_LAW_MD_DIR")
+    if raw and raw.strip():
+        return Path(raw.strip()).expanduser()
+    return None

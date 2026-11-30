@@ -1,0 +1,173 @@
+{% extends "base.html" %}
+{% set active = 'admin' %}
+{% block title %}任务管理 · {{ app_title }}{% endblock %}
+{% block heading %}任务管理{% endblock %}
+
+{% block topbar_extra %}
+<div class="topbar-actions">
+  <a class="ghost" href="/admin">后台配置</a>
+  <a class="ghost" href="/admin/models">模型配置</a>
+  <a class="ghost" href="/admin/prompts">提示词</a>
+  <a class="ghost" href="/admin/redaction">脱敏规则</a>
+  <a class="ghost" href="/admin/logout">退出</a>
+</div>
+{% endblock %}
+
+{% block content %}
+
+<div class="notice notice-warn">
+  <strong>删除是不可恢复的操作。</strong>
+  删除任务会同时移除它的分析报告、脱敏记录，以及 <code>data/attachments/</code> 下的附件原件。
+  <strong>正在处理中的任务不能删除</strong>，请等它结束。
+</div>
+
+<div class="toolbar">
+  <form class="inline-filter" method="get" action="/admin/tasks">
+    <select name="status">
+      <option value="">全部状态</option>
+      {% for key, label in status_text.items() %}
+      <option value="{{ key }}" {% if status_filter == key %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="ghost">筛选</button>
+  </form>
+
+  {% if failed_count %}
+  <form method="post" action="/admin/tasks/delete-failed" class="inline-form"
+        onsubmit="return confirm('确定删除全部 {{ failed_count }} 个失败任务？此操作不可恢复。')">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="ghost danger-btn">清理全部失败任务（{{ failed_count }}）</button>
+  </form>
+  {% endif %}
+</div>
+
+{% if tasks %}
+<form method="post" action="/admin/tasks/delete" id="bulk-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <div class="table-scroll">
+  <table class="table table-tasks">
+    <thead>
+      <tr>
+        <th class="col-check">
+          <input type="checkbox" id="check-all" title="全选可删除的任务">
+        </th>
+        <th class="col-id">#</th>
+        <th class="col-title">案件名称</th>
+        <th class="col-status">状态</th>
+        <th class="col-num">附件</th>
+        <th class="col-num">报告</th>
+        <th class="col-time">提交时间</th>
+        <th class="col-ops">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for t in tasks %}
+      <tr>
+        <td class="col-check">
+          {% if t.deletable %}
+          <input type="checkbox" name="task_ids" value="{{ t.id }}" class="row-check">
+          {% else %}
+          <input type="checkbox" disabled title="正在处理中，不能删除">
+          {% endif %}
+        </td>
+        <td class="mono">{{ t.id }}</td>
+        <td class="col-title">
+          <a href="/results/{{ t.id }}" class="title-link" title="{{ t.title }}">{{ t.title }}</a>
+        </td>
+        <td><span class="badge badge-{{ t.status }}">{{ status_text[t.status] }}</span></td>
+        <td class="mono">{{ t.attachment_count }}</td>
+        <td class="mono">{{ t.report_count }}</td>
+        <td class="small nowrap">{{ t.created_at | short_dt }}</td>
+        <td class="col-ops">
+          <div class="row-actions">
+            <a class="ghost" href="/results/{{ t.id }}">详情</a>
+            {% if t.deletable %}
+            <button type="submit" formaction="/admin/tasks/{{ t.id }}/delete"
+                    class="danger-btn"
+                    onclick="return confirm('确定删除任务 #{{ t.id }}「{{ t.title }}」？附件原件与分析报告会一并删除，不可恢复。')">删除</button>
+            {% else %}
+            <span class="ghost ghost-disabled" title="正在处理中，不能删除">删除</span>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+  <div class="bulk-bar">
+    <label class="inline-form">
+      <input type="checkbox" id="check-all-2"> 全选
+    </label>
+    <span class="muted small" id="selected-count">已选 0 项</span>
+    <button type="submit" class="danger-btn" id="bulk-delete">删除选中</button>
+    <span class="muted small">共 {{ tasks|length }} 条{% if status_filter %}（筛选：{{ status_text.get(status_filter, status_filter) }}）{% endif %}</span>
+  </div>
+</form>
+{% else %}
+<div class="empty">
+  <p>没有符合条件的任务。</p>
+  <a class="primary" href="/admin/tasks">查看全部任务</a>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var all = document.getElementById('check-all');
+  var all2 = document.getElementById('check-all-2');
+  var rows = Array.prototype.slice.call(document.querySelectorAll('.row-check'));
+  var counter = document.getElementById('selected-count');
+  var bulkBtn = document.getElementById('bulk-delete');
+
+  function refresh() {
+    var n = rows.filter(function (c) { return c.checked; }).length;
+    if (counter) counter.textContent = '已选 ' + n + ' 项';
+    if (bulkBtn) bulkBtn.disabled = n === 0;
+    [all, all2].forEach(function (box) {
+      if (!box) return;
+      box.checked = n > 0 && n === rows.length;
+      box.indeterminate = n > 0 && n < rows.length;
+    });
+  }
+
+  function toggle(box) {
+    if (!box) return;
+    rows.forEach(function (c) { c.checked = box.checked; });
+    refresh();
+  }
+
+  if (all) all.addEventListener('change', function () { toggle(all); });
+  if (all2) all2.addEventListener('change', function () { toggle(all2); });
+  rows.forEach(function (c) { c.addEventListener('change', refresh); });
+  refresh();
+
+  // 行内「删除」按钮也通过 formaction 提交同一个表单，
+  // 因此必须在 submit 事件里按提交按钮区分：只有批量删除才要求勾选。
+  var bulkForm = document.getElementById('bulk-form');
+  if (bulkForm) {
+    bulkForm.addEventListener('submit', function (e) {
+      // e.submitter 为实际触发的按钮；旧浏览器可能不支持，回退到未找到即视为批量
+      var btn = e.submitter || null;
+      var single = btn && btn !== bulkBtn && btn.closest && btn.closest('.row-actions');
+      if (single) {
+        // 单条删除：行内按钮已有各自的 confirm，这里直接放行
+        return;
+      }
+      var n = rows.filter(function (c) { return c.checked; }).length;
+      if (n === 0) {
+        e.preventDefault();
+        alert('请先勾选要删除的任务');
+        return;
+      }
+      if (!confirm('确定删除选中的 ' + n + ' 个任务？附件原件与分析报告会一并删除，不可恢复。')) {
+        e.preventDefault();
+      }
+    });
+  }
+})();
+</script>
+{% endblock %}

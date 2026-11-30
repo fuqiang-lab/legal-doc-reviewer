@@ -1,0 +1,366 @@
+"""导出：ZIP（tasks.json + 报告 Markdown + 附件原件）、三阶段合并文档、单阶段 Markdown。"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+from fastapi.responses import Response, StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from app import models, settings
+from app.database import get_session
+from app.routes import web
+
+router = APIRouter(prefix="/export")
+
+STAGE_TITLES = {
+    models.STAGE_SUMMARIZE: "一、案情与文件分析",
+    models.STAGE_LEGAL_BASIS: "二、法规整理",
+    models.STAGE_STRATEGY: "三、应诉思路",
+}
+
+DISCLAIMER = "本报告由系统基于脱敏后文本自动生成，为辅助分析结果，不构成法律意见，请结合原件人工复核。"
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() + "Z" if value else None
+
+
+def _task_payload(task: models.Task) -> dict:
+    return {
+        "id": task.id,
+        "title": task.title,
+        "status": task.status,
+        "created_at": _iso(task.created_at),
+        "started_at": _iso(task.started_at),
+        "finished_at": _iso(task.finished_at),
+        "error": task.error,
+        "note": task.note,
+        "llm_model": task.llm_model,
+        "tokens_used": task.tokens_used,
+        "redaction_count": task.redaction_count,
+        "client_ip": task.client_ip,
+        "attachments": [
+            {
+                "id": a.id,
+                "filename": a.filename,
+                "size": a.size,
+                "mime": a.mime,
+                "extract_status": a.extract_status,
+                "extract_error": a.extract_error,
+                "page_count": a.page_count,
+                "char_count": a.char_count,
+                "stored_path": a.stored_path,
+            }
+            for a in task.attachments
+        ],
+        "redactions": [
+            {
+                "kind": r.kind,
+                "placeholder": r.placeholder,
+                "origin_snippet": r.origin_snippet,
+            }
+            for r in task.redactions
+        ],
+        "reports": [
+            {"stage": r.stage, "markdown": r.markdown, "has_raw_json": bool(r.raw_json)}
+            for r in task.reports
+        ],
+    }
+
+
+def build_task_zip(task_ids: list[int] | None = None) -> bytes:
+    """把任务导出为 ZIP 字节流。``task_ids=None`` 表示全部任务。"""
+    session = get_session()
+    try:
+        query = (
+            select(models.Task)
+            .options(
+                selectinload(models.Task.attachments),
+                selectinload(models.Task.reports),
+                selectinload(models.Task.redactions),
+            )
+            .order_by(models.Task.id)
+        )
+        if task_ids is not None:
+            if not task_ids:
+                query = query.where(models.Task.id.in_([-1]))
+            else:
+                query = query.where(models.Task.id.in_(task_ids))
+        tasks = session.scalars(query).all()
+
+        payloads = [_task_payload(t) for t in tasks]
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            manifest = {
+                "exported_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "app": settings.APP_TITLE,
+                "version": settings.VERSION,
+                "task_count": len(tasks),
+                "tasks": payloads,
+                "notice": (
+                    "报告基于脱敏后文本生成；人名、公司名按设计未做脱敏替换。"
+                    "附件为上传原件，含未脱敏的原始信息，请按保密要求保管。"
+                ),
+            }
+            zf.writestr("tasks.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+
+            for task in tasks:
+                for report in task.reports:
+                    title = STAGE_TITLES.get(report.stage, report.stage)
+                    safe_title = title.replace("、", "_").replace(" ", "_")
+                    zf.writestr(
+                        f"reports/task_{task.id}_{report.stage}_{safe_title}.md",
+                        f"# 任务 #{task.id}　{task.title}\n\n## {title}\n\n{report.markdown}\n",
+                    )
+                for att in task.attachments:
+                    if not att.stored_path:
+                        continue
+                    src = Path(att.stored_path)
+                    if not src.exists():
+                        zf.writestr(
+                            f"attachments/task_{task.id}/{att.filename}.MISSING.txt",
+                            "原件在导出时已不存在（可能被清理或 store_original 已关闭）。",
+                        )
+                        continue
+                    try:
+                        zf.write(src, f"attachments/task_{task.id}/{att.filename}")
+                    except OSError as exc:
+                        zf.writestr(
+                            f"attachments/task_{task.id}/{att.filename}.READ_ERROR.txt",
+                            f"读取原件失败：{exc}",
+                        )
+    finally:
+        session.close()
+
+    return buffer.getvalue()
+
+
+def _zip_response(data: bytes, filename: str) -> StreamingResponse:
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Length": str(len(data)),
+    }
+    return StreamingResponse(io.BytesIO(data), media_type="application/zip", headers=headers)
+
+
+@router.get("/zip")
+def export_all(request: Request):
+    data = build_task_zip(None)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return _zip_response(data, f"legal-review-all-{stamp}.zip")
+
+
+@router.get("/task/{task_id}")
+def export_task(request: Request, task_id: int):
+    data = build_task_zip([task_id])
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    return _zip_response(data, f"legal-review-task-{task_id}-{stamp}.zip")
+
+
+# 注意：本路由必须注册在 `/task/{task_id}/{stage}.md` **之前**。
+# Starlette 按注册顺序匹配，否则 "combined" 会被当成 stage 吞掉。
+@router.get("/task/{task_id}/combined.md")
+def export_combined_markdown(task_id: int) -> Response:
+    """三阶段合并导出为单个 Markdown 文档。"""
+    task, reports = _load_task_bundle(task_id)
+    if task is None:
+        return Response("任务不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    if not reports:
+        return Response("该任务尚无分析结果", status_code=404, media_type="text/plain; charset=utf-8")
+
+    body = _build_combined_markdown(task, reports)
+    filename = f"{_safe_name(task['title'])}_分析报告.md"
+    return Response(
+        body,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_url_quote(filename)}"},
+    )
+
+
+@router.get("/task/{task_id}/{stage}.md")
+def export_single_report(task_id: int, stage: str) -> Response:
+    """单阶段 Markdown 直接下载，便于复制进办案文档。
+
+    只接受三个已知阶段名，避免吞掉其它 `/task/{id}/{name}.md` 形式的路由。
+    """
+    if stage not in models.STAGES:
+        return Response("报告不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    session = get_session()
+    try:
+        task = session.get(models.Task, task_id)
+        if task is None:
+            return Response("任务不存在", status_code=404, media_type="text/plain; charset=utf-8")
+        report = next((r for r in task.reports if r.stage == stage), None)
+        if report is None:
+            return Response("报告不存在", status_code=404, media_type="text/plain; charset=utf-8")
+        body = f"# 任务 #{task.id} {task.title}\n\n## {STAGE_TITLES.get(stage, stage)}\n\n{report.markdown}\n"
+    finally:
+        session.close()
+    return Response(
+        body,
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="task_{task_id}_{stage}.md"'},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 三阶段合并导出（列表页「导出」按钮）
+# --------------------------------------------------------------------------- #
+def _load_task_bundle(task_id: int):
+    """取任务 + 其报告（按固定阶段顺序），找不到返回 (None, [])。"""
+    session = get_session()
+    try:
+        task = session.get(
+            models.Task,
+            task_id,
+            options=[selectinload(models.Task.reports), selectinload(models.Task.attachments)],
+        )
+        if task is None:
+            return None, []
+        by_stage = {r.stage: r for r in task.reports}
+        ordered = [(s, by_stage[s]) for s in models.STAGES if s in by_stage]
+        # 会话关闭后懒加载不可用，这里取成普通值
+        snapshot = {
+            "id": task.id,
+            "title": task.title,
+            "status": task.status,
+            "created_at": task.created_at,
+            "finished_at": task.finished_at,
+            "llm_model": task.llm_model,
+            "tokens_used": task.tokens_used,
+            "attachments": [(a.filename, a.extract_status, a.extract_error) for a in task.attachments],
+        }
+        reports = [(stage, report.markdown or "") for stage, report in ordered]
+        return snapshot, reports
+    finally:
+        session.close()
+
+
+def _safe_name(text: str) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", text or "").strip()
+    return (cleaned or "任务")[:60]
+
+
+def _build_combined_markdown(task: dict, reports: list[tuple[str, str]]) -> str:
+    """把三阶段拼成一份 Markdown 文档。"""
+    lines = [
+        f"# {task['title']}",
+        "",
+        f"- 任务编号：#{task['id']}",
+        f"- 提交时间：{task['created_at'].strftime('%Y-%m-%d %H:%M:%S') if task['created_at'] else '—'}",
+        f"- 完成时间：{task['finished_at'].strftime('%Y-%m-%d %H:%M:%S') if task['finished_at'] else '—'}",
+        f"- 使用模型：{task['llm_model'] or '—'}",
+        f"- token 用量：{task['tokens_used']}",
+        f"- 导出时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        "",
+        f"> {DISCLAIMER}",
+        "",
+    ]
+    if task["attachments"]:
+        lines.append("## 附件清单")
+        lines.append("")
+        for name, status, error in task["attachments"]:
+            note = f"（{error}）" if error else ""
+            lines.append(f"- {name}　状态：{status}{note}")
+        lines.append("")
+    if not reports:
+        lines.append("> 该任务尚未产出任何阶段的分析结果。")
+        return "\n".join(lines)
+
+    for stage, body in reports:
+        lines.extend([f"## {STAGE_TITLES.get(stage, stage)}", "", body.strip(), ""])
+    return "\n".join(lines)
+
+
+def _url_quote(text: str) -> str:
+    from urllib.parse import quote
+
+    return quote(text, safe="")
+
+
+def _build_combined_docx(task: dict, reports: list[tuple[str, str]]) -> bytes:
+    """把三阶段渲染成 Word 文档（标题分级 + 保留段落与列表）。
+
+    Markdown 的语法在这里做**极简**处理：``#``/``##`` 转标题、``-`` 转列表、
+    ``**粗体**`` 去标记保留文字。复杂表格不还原，避免引入不可控的排版错误。
+    """
+    import docx
+    from docx.shared import Pt
+
+    document = docx.Document()
+
+    document.add_heading(task["title"] or f"任务 #{task['id']}", level=0)
+
+    meta = document.add_paragraph()
+    meta.add_run("任务编号：").bold = True
+    meta.add_run(f"#{task['id']}　")
+    meta.add_run("使用模型：").bold = True
+    meta.add_run(f"{task['llm_model'] or '—'}　")
+    meta.add_run("完成时间：").bold = True
+    meta.add_run(
+        f"{task['finished_at'].strftime('%Y-%m-%d %H:%M:%S') if task['finished_at'] else '—'}"
+    )
+
+    note = document.add_paragraph()
+    note_run = note.add_run(f"说明：{DISCLAIMER}")
+    note_run.italic = True
+    note_run.font.size = Pt(9)
+
+    if task["attachments"]:
+        document.add_heading("附件清单", level=1)
+        for name, status, error in task["attachments"]:
+            text = f"{name}　状态：{status}"
+            if error:
+                text += f"（{error}）"
+            document.add_paragraph(text, style="List Bullet")
+
+    for stage, body in reports:
+        document.add_heading(STAGE_TITLES.get(stage, stage), level=1)
+        for raw in body.splitlines():
+            line = raw.rstrip()
+            if not line.strip():
+                continue
+            if line.startswith("#"):
+                level = min(len(line) - len(line.lstrip("#")), 4)
+                document.add_heading(line.lstrip("#").strip(), level=min(level + 1, 4))
+            elif line.lstrip().startswith(("- ", "* ")):
+                cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line.lstrip()[2:])
+                document.add_paragraph(cleaned, style="List Bullet")
+            elif line.startswith(">"):
+                cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line.lstrip("> ").strip())
+                para = document.add_paragraph(cleaned)
+                para.runs[0].italic = True if para.runs else None
+            else:
+                cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+                document.add_paragraph(cleaned)
+
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+@router.get("/task/{task_id}/combined.docx")
+def export_combined_docx(task_id: int) -> Response:
+    """三阶段合并导出为 Word 文档。"""
+    task, reports = _load_task_bundle(task_id)
+    if task is None:
+        return Response("任务不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    if not reports:
+        return Response("该任务尚无分析结果", status_code=404, media_type="text/plain; charset=utf-8")
+
+    data = _build_combined_docx(task, reports)
+    filename = f"{_safe_name(task['title'])}_分析报告.docx"
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_url_quote(filename)}"},
+    )

@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% set active = 'results' %}
+{% block title %}任务 #{{ task.id }} · {{ app_title }}{% endblock %}
+{% block heading %}任务 #{{ task.id }}　{{ task.title }}{% endblock %}
+
+{% block topbar_extra %}
+<div class="topbar-actions">
+  <a class="ghost" href="/results">← 返回列表</a>
+  {% if task.status == 'failed' %}
+  <form method="post" action="/tasks/{{ task.id }}/retry" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next_url" value="/results/{{ task.id }}">
+    <button type="submit" class="primary">重新分析</button>
+  </form>
+  {% endif %}
+  <a class="ghost" href="/export/task/{{ task.id }}">导出本任务（ZIP）</a>
+</div>
+{% endblock %}
+
+{% block content %}
+
+{# ---------- 进度区：运行中自动轮询，结束后消失 ---------- #}
+<div class="card progress-card" id="progress-card"
+     data-task-id="{{ task.id }}"
+     data-running="{{ '1' if progress.running else '0' }}"
+     {% if not progress.running %}hidden{% endif %}>
+  <h2>
+    处理进度
+    <span class="badge badge-{{ task.status }}" id="progress-badge">{{ status_text[task.status] }}</span>
+  </h2>
+  <div class="progress-track">
+    <div class="progress-fill" id="progress-fill"
+         style="width: {{ progress.percent }}%"></div>
+  </div>
+  <p class="progress-text" id="progress-text">{{ progress.text or '排队中' }}</p>
+  <ol class="stage-steps" id="stage-steps">
+    {% for key, label in [('summarize', '案情与文件分析'), ('legal_basis', '法规整理'), ('strategy', '应诉思路')] %}
+    <li data-stage="{{ key }}" class="{% if key in finished_stages %}step-done{% endif %}">
+      <span class="step-dot"></span>{{ label }}
+    </li>
+    {% endfor %}
+  </ol>
+  <p class="muted small">页面会自动刷新进度，完成后本区域消失；也可以直接刷新页面查看最新结果。</p>
+</div>
+
+<div class="card">
+  <div class="meta-grid">
+    <div><span class="muted">状态</span><span class="badge badge-{{ task.status }}" id="meta-status">{{ status_text[task.status] }}</span></div>
+    <div><span class="muted">提交时间</span>{{ task.created_at | short_dt }}</div>
+    <div><span class="muted">开始</span>{{ task.started_at | short_dt }}</div>
+    <div><span class="muted">结束</span>{{ task.finished_at | short_dt }}</div>
+    <div><span class="muted">模型</span>{{ task.llm_model or '—' }}</div>
+    <div><span class="muted">token</span>{{ task.tokens_used }}</div>
+    <div><span class="muted">脱敏处数</span>{{ task.redaction_count }}</div>
+    <div><span class="muted">提交 IP</span>{{ task.client_ip or '—' }}</div>
+    <div><span class="muted">重试次数</span>{{ progress.retry_count }}</div>
+  </div>
+  {% if task.error %}
+    <div class="notice notice-error">
+      <strong>任务失败：</strong>{{ task.error }}
+      {% if task.status == 'failed' %}
+      <form method="post" action="/tasks/{{ task.id }}/retry" class="retry-inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="next_url" value="/results/{{ task.id }}">
+        <button type="submit" class="primary">重新分析</button>
+      </form>
+      {% endif %}
+    </div>
+  {% endif %}
+  {% if task.note %}
+    <div class="notice notice-warn"><strong>备注：</strong>{{ task.note }}</div>
+  {% endif %}
+</div>
+
+{% if warnings %}
+<div class="notice notice-error">
+  <strong>⚠️ 有附件未参与分析，以下结论可能不完整：</strong>
+  <ul>
+    {% for line in warnings %}
+      <li>{{ line }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>附件（{{ attachments|length }}）</h2>
+  <table class="table table-compact">
+    <thead>
+      <tr><th>文件名</th><th>大小</th><th>页数</th><th>字符数</th><th>状态</th><th>说明</th></tr>
+    </thead>
+    <tbody>
+    {% for att in attachments %}
+      <tr>
+        <td>{{ att.filename }}</td>
+        <td class="small">{{ att.size | human_size }}</td>
+        <td class="mono">{{ att.page_count or '—' }}</td>
+        <td class="mono">{{ att.char_count }}</td>
+        <td><span class="badge badge-{{ att.extract_status }}">{{ extract_text[att.extract_status] }}</span></td>
+        <td class="small {% if att.extract_status in ('failed', 'skipped', 'empty') %}text-danger{% endif %}">
+          {{ att.extract_error or '' }}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% for stage in stage_views %}
+<section class="card report">
+  <h2 class="report-head">
+    <span>
+      <span class="stage-index">{{ loop.index }}</span>
+      {{ stage.title }}
+      {% if not stage.ok %}<span class="badge badge-failed">未完成</span>{% endif %}
+    </span>
+    {% if stage.ok %}
+    <a class="ghost stage-export"
+       href="/export/task/{{ task.id }}/{{ stage.stage }}.md"
+       title="单独导出本阶段为 Markdown">导出本阶段 .md</a>
+    {% endif %}
+  </h2>
+  <div class="markdown">{{ stage.html | safe }}</div>
+</section>
+{% else %}
+<div class="notice notice-warn">该任务尚未产出报告（可能仍在排队或处理中）。</div>
+{% endfor %}
+
+{% if redactions %}
+<div class="card">
+  <h2>脱敏记录（{{ redactions|length }} 处不同类型）</h2>
+  <table class="table table-compact">
+    <thead><tr><th>占位符</th><th>类型</th><th>原文片段（截断 20 字）</th></tr></thead>
+    <tbody>
+    {% for r in redactions %}
+      <tr>
+        <td class="mono">{{ r.placeholder }}</td>
+        <td>{{ r.kind }}</td>
+        <td class="mono small">{{ r.origin_snippet }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">
+    仅展示脱敏记录类型与占位符。人名、公司名按设计<strong>不做替换</strong>，因此上方报告中的当事人名称均为原文。
+  </p>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var card = document.getElementById('progress-card');
+  if (!card || card.dataset.running !== '1') return;
+
+  var taskId = card.dataset.taskId;
+  var fill = document.getElementById('progress-fill');
+  var text = document.getElementById('progress-text');
+  var badge = document.getElementById('progress-badge');
+  var steps = document.querySelectorAll('#stage-steps li');
+  var timer = null;
+  var failures = 0;
+
+  function apply(data) {
+    if (typeof data.percent === 'number') fill.style.width = data.percent + '%';
+    if (data.text) text.textContent = data.text;
+    if (data.status_text) badge.textContent = data.status_text;
+    badge.className = 'badge badge-' + data.status;
+
+    var done = data.finished_stages || [];
+    steps.forEach(function (li) {
+      if (done.indexOf(li.dataset.stage) >= 0) {
+        li.classList.add('step-done');
+      }
+    });
+
+    if (!data.running) {
+      clearInterval(timer);
+      // 结束后整页刷新一次，把报告/错误/重试按钮渲染出来
+      window.location.reload();
+    }
+  }
+
+  function poll() {
+    fetch('/api/tasks/' + taskId + '/progress', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (data) { failures = 0; apply(data); })
+      .catch(function () {
+        failures += 1;
+        // 连续失败 5 次（约 10 秒）才提示，避免网络抖动打扰
+        if (failures >= 5) {
+          text.textContent = '进度更新失败，请手动刷新页面。';
+          clearInterval(timer);
+        }
+      });
+  }
+
+  timer = setInterval(poll, 2000);
+  poll();
+})();
+</script>
+{% endblock %}

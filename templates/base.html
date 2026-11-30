@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}{{ app_title }}{% endblock %}</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark">法</span>
+        <div>
+          <strong>{{ app_title }}</strong>
+          <small>v{{ version }}</small>
+        </div>
+      </div>
+      <nav>
+        <a href="/" class="{% if active == 'submit' %}active{% endif %}">提交文件</a>
+        <a href="/results" class="{% if active == 'results' %}active{% endif %}">分析结果</a>
+        <a href="/admin" class="{% if active == 'admin' %}active{% endif %}">后台配置</a>
+      </nav>
+      <div class="sidebar-foot">
+        <p class="warn-mini">
+          本系统只做<b>规则脱敏</b>：身份证、手机号、卡号等会被替换为占位符，
+          <b>人名与公司名不做替换</b>，以保留法律语义。
+        </p>
+        <p class="muted">局域网内部使用</p>
+      </div>
+    </aside>
+
+    <main class="content">
+      <header class="topbar">
+        <h1>{% block heading %}{% endblock %}</h1>
+        {% block topbar_extra %}{% endblock %}
+      </header>
+
+      {% if flash %}
+        {% for msg in flash %}
+          <div class="toast toast-{{ msg.level }}">{{ msg.message }}</div>
+        {% endfor %}
+      {% endif %}
+
+      {% block content %}{% endblock %}
+
+      <footer class="foot">
+        输出为辅助分析结果，不构成法律意见。请结合原件人工复核。
+      </footer>
+    </main>
+  </div>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% set active = 'admin' %}
+{% block title %}脱敏规则 · {{ app_title }}{% endblock %}
+{% block heading %}脱敏规则（Markdown 文档）{% endblock %}
+
+{% block topbar_extra %}
+<div class="topbar-actions">
+  <a class="ghost" href="/admin">返回配置</a>
+  <a class="ghost" href="/admin/tasks">任务管理</a>
+  <a class="ghost" href="/admin/prompts">提示词</a>
+</div>
+{% endblock %}
+
+{% block content %}
+
+<div class="notice notice-warn">
+  <strong>规则文件：</strong><code>{{ rules_path }}</code>
+  <ul>
+    <li>格式：<code>## 规则名称 | 占位符类型 | 优先级</code>，紧跟一个 <code>```regex</code> 代码块；优先级数字越小越先匹配。</li>
+    <li>保存前会自动校验：一条有效规则都解析不出来时<strong>拒绝保存</strong>，防止把脱敏规则写空。</li>
+    <li>写错的单条规则会被跳过并在下方红字列出，其余规则照常生效。</li>
+    <li><strong>人名、公司名不做替换</strong>——会把「张三诉李四」变成「[人名]诉[人名]」，摧毁法律语义。此限制是设计决定，请勿添加人名规则。</li>
+  </ul>
+</div>
+
+{% if errors %}
+<div class="notice notice-error">
+  <strong>{{ errors|length }} 处问题（这些问题所在的规则已被跳过）：</strong>
+  <ul>{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<form method="post" action="/admin/redaction">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="card">
+    <h2>规则文档</h2>
+    <label class="field">
+      <textarea name="document" class="rules-editor" rows="26" spellcheck="false">{{ document }}</textarea>
+    </label>
+    <div class="btn-row">
+      <button type="submit" name="action" value="save" class="primary">保存并校验</button>
+      <button type="submit" name="action" value="restore" class="ghost"
+              onclick="return confirm('用内置默认规则覆盖当前文档？当前修改会丢失。')">恢复默认规则</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>当前生效的规则（{{ rules|length }} 条，按优先级）</h2>
+    {% if rules %}
+    <table class="table table-compact">
+      <thead><tr><th>优先级</th><th>类型</th><th>规则名称</th><th>正则</th><th>行号</th></tr></thead>
+      <tbody>
+      {% for r in rules %}
+        <tr>
+          <td class="mono">{{ r.priority }}</td>
+          <td>{{ r.kind }}</td>
+          <td>{{ r.name }}</td>
+          <td class="mono small">{{ r.pattern }}</td>
+          <td class="mono small">{{ r.line }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+      <p class="text-danger">当前没有任何有效规则，脱敏不会替换任何内容。</p>
+    {% endif %}
+  </div>
+</form>
+
+<form class="card" method="post" action="/admin/redaction/preview">
+  <h2>样本文本预览（不落库）</h2>
+  <p class="muted small">把待提交的文本粘进来，先看替换结果对不对，再保存规则。</p>
+  <label class="field">
+    <span>样本文本</span>
+    <textarea name="sample" rows="5">{{ preview_text }}</textarea>
+  </label>
+  <label class="field">
+    <span>使用的规则文档（默认用当前编辑框内容）</span>
+    <textarea name="document" rows="8" spellcheck="false">{{ document }}</textarea>
+  </label>
+  <div class="btn-row">
+    <button type="submit" class="ghost">预览脱敏结果</button>
+  </div>
+</form>
+
+{% if preview_result %}
+<div class="card">
+  <h2>预览结果（命中 {{ preview_result.count }} 处）</h2>
+  <pre class="preview-box">{{ preview_result.text }}</pre>
+  {% if preview_result['items'] %}
+  <table class="table table-compact">
+    <thead><tr><th>占位符</th><th>类型</th><th>原文片段</th></tr></thead>
+    <tbody>
+    {% for item in preview_result['items'] %}
+      <tr>
+        <td class="mono">{{ item.placeholder }}</td>
+        <td>{{ item.kind }}</td>
+        <td class="mono small">{{ item.origin_snippet }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+    <p class="muted">样本中未命中任何规则。</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,155 @@
+{% extends "base.html" %}
+{% set active = 'admin' %}
+{% block title %}模型配置 · {{ app_title }}{% endblock %}
+{% block heading %}模型配置{% endblock %}
+
+{% block topbar_extra %}
+<div class="topbar-actions">
+  <a class="ghost" href="/admin">后台配置</a>
+  <a class="ghost" href="/admin/tasks">任务管理</a>
+  <a class="ghost" href="/admin/prompts">提示词</a>
+  <a class="ghost" href="/admin/redaction">脱敏规则</a>
+  <a class="ghost" href="/admin/logout">退出</a>
+</div>
+{% endblock %}
+
+{% block content %}
+
+<div class="notice notice-warn">
+  <strong>同一时刻只有一个模型处于激活状态。</strong>
+  激活哪个，新的分析任务就用哪个；已经跑完的任务不受影响。
+  API Key 一律加密存储，页面只显示掩码。
+</div>
+
+<div class="card">
+  <h2>已配置的模型（{{ models|length }}）</h2>
+  {% if models %}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>状态</th><th>名称</th><th>模型</th><th>类型</th>
+        <th>上下文</th><th>max_tokens</th><th>超时</th><th>API Key</th><th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for m in models %}
+      <tr>
+        <td>
+          {% if m.is_active %}
+            <span class="badge badge-done">已激活</span>
+          {% else %}
+            <span class="badge badge-pending">未激活</span>
+          {% endif %}
+        </td>
+        <td><strong>{{ m.name }}</strong></td>
+        <td class="mono small">{{ m.model or '—' }}<br><span class="muted">{{ m.api_url or '—' }}</span></td>
+        <td class="small">{{ '多模态' if m.model_type == 'multimodal' else '纯文本' }}</td>
+        <td class="mono">{{ m.context_window }}</td>
+        <td class="mono">{{ m.max_tokens }}</td>
+        <td class="mono">{{ m.req_timeout }}s</td>
+        <td class="mono small">{{ m.masked_key }}</td>
+        <td>
+          <div class="row-actions">
+            {% if not m.is_active %}
+            <form method="post" action="/admin/models/{{ m.id }}/activate">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="ghost">激活</button>
+            </form>
+            {% endif %}
+            <a class="ghost" href="/admin/models?edit={{ m.id }}#model-form">编辑</a>
+            {% if not m.is_active %}
+            <form method="post" action="/admin/models/{{ m.id }}/delete"
+                  onsubmit="return confirm('确定删除模型「{{ m.name }}」？此操作不可恢复。')">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="ghost danger-btn">删除</button>
+            </form>
+            {% endif %}
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted small">激活中的模型不能删除——请先激活另一个模型，避免出现"没有可用模型"导致任务全部失败。</p>
+  {% else %}
+  <div class="notice notice-error">
+    <strong>还没有配置任何模型，分析任务无法运行。</strong>请在下方新增一个并激活。
+  </div>
+  {% endif %}
+</div>
+
+<div class="card" id="model-form">
+  {% if editing %}
+  <h2>编辑模型「{{ editing.name }}」</h2>
+  <form method="post" action="/admin/models/{{ editing.id }}/update">
+  {% else %}
+  <h2>新增模型</h2>
+  <form method="post" action="/admin/models/create">
+  {% endif %}
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+    <div class="grid-2">
+      <label class="field">
+        <span>显示名称（便于识别，如「本地 Qwen」「线上 DeepSeek」）</span>
+        <input type="text" name="name" maxlength="120" required
+               value="{{ editing.name if editing else '' }}" placeholder="本地 deepseek-v4.1">
+      </label>
+      <label class="field">
+        <span>API 地址（OpenAI 兼容，通常以 /v1 结尾）</span>
+        <input type="url" name="api_url" maxlength="500"
+               value="{{ editing.api_url if editing else '' }}" placeholder="http://10.0.0.5:8000/v1">
+      </label>
+      <label class="field">
+        <span>模型名称
+          {% if editing %}（留空表示不修改当前 Key：{{ editing.masked_key }}）{% endif %}
+        </span>
+        <input type="text" name="model" maxlength="120"
+               value="{{ editing.model if editing else '' }}" placeholder="deepseek-chat">
+      </label>
+      <label class="field">
+        <span>API Key{% if editing %}（留空表示不修改）{% endif %}</span>
+        <input type="password" name="api_key" autocomplete="new-password"
+               placeholder="{{ '留空则保持原 Key' if editing else '本地模型可留空' }}">
+      </label>
+      <label class="field">
+        <span>模型类型</span>
+        <select name="model_type">
+          {% for value, label in model_types %}
+          <option value="{{ value }}"
+            {% if editing and editing.model_type == value %}selected{% elif not editing and value == 'text' %}selected{% endif %}>
+            {{ label }}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>上下文窗口（token）</span>
+        <input type="number" name="context_window" min="1024" max="4000000"
+               value="{{ editing.context_window if editing else 32768 }}">
+      </label>
+      <label class="field">
+        <span>单次输出上限 max_tokens</span>
+        <input type="number" name="max_tokens" min="128" max="200000"
+               value="{{ editing.max_tokens if editing else 4096 }}">
+      </label>
+      <label class="field">
+        <span>temperature</span>
+        <input type="number" name="temperature" step="0.1" min="0" max="2"
+               value="{{ editing.temperature if editing else 0.2 }}">
+      </label>
+      <label class="field">
+        <span>单次请求超时（秒，本地模型建议 300–600）</span>
+        <input type="number" name="req_timeout" min="10" max="1800"
+               value="{{ editing.req_timeout if editing else 300 }}">
+      </label>
+    </div>
+
+    <div class="btn-row">
+      <button type="submit" class="primary">{{ '保存修改' if editing else '新增模型' }}</button>
+      {% if editing %}
+      <a class="ghost" href="/admin/models">取消编辑</a>
+      {% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}

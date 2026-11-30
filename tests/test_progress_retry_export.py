@@ -1,0 +1,486 @@
+"""需求 2/3/4 的测试：处理进度轮询、失败重试、分阶段导出。
+
+全部离线：LLM 用假实现，队列 worker 被换成可控的假实现。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from app import database, models
+
+pytest.importorskip("httpx", reason="TestClient 需要 httpx")
+
+
+# --------------------------------------------------------------------------- #
+# 夹具
+# --------------------------------------------------------------------------- #
+@pytest.fixture()
+def client(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from app.main import create_app
+    from app.services import queue_worker
+
+    database.reset_engine()
+    database.init_db()
+
+    # 用假 run_fn：不联网，且可控"成功/失败"
+    outcomes: dict[int, queue_worker.TaskRunOutcome] = {}
+    handled: list[int] = []
+
+    def fake_run_fn(task_id, session_factory):
+        handled.append(task_id)
+        return outcomes.get(task_id, queue_worker.TaskRunOutcome(ok=True, note="假成功"))
+
+    original_init = queue_worker.QueueWorker.__init__
+
+    def patched_init(self, *args, **kwargs):
+        kwargs["run_fn"] = fake_run_fn
+        kwargs.setdefault("max_workers", 1)
+        original_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(queue_worker.QueueWorker, "__init__", patched_init)
+    monkeypatch.setattr(queue_worker, "_worker", None, raising=False)
+
+    app = create_app()
+    with TestClient(app) as c:
+        c.outcomes = outcomes  # type: ignore[attr-defined]
+        c.handled = handled  # type: ignore[attr-defined]
+
+        from conftest import seed_active_model
+
+        session = database.get_session()
+        seed_active_model(session, model="fake-model")
+        session.close()
+        yield c
+    queue_worker.stop_worker()
+    database.reset_engine()
+
+
+def csrf(client) -> str:
+    client.get("/")
+    return client.cookies.get("ldr_csrf", "")
+
+
+def make_task(status: str = models.TASK_PENDING, title: str = "进度测试") -> int:
+    session = database.get_session()
+    task = models.Task(title=title, status=status)
+    session.add(task)
+    session.commit()
+    tid = task.id
+    session.close()
+    return tid
+
+
+def wait_done(tid: int, timeout: float = 10.0) -> None:
+    """等后台线程把任务跑到终态。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        session = database.get_session()
+        try:
+            task = session.get(models.Task, tid)
+            status = task.status if task else None
+        finally:
+            session.close()
+        if status in (models.TASK_DONE, models.TASK_FAILED):
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"任务 {tid} 在 {timeout}s 内未结束")
+
+
+# --------------------------------------------------------------------------- #
+# 需求 2：处理进度
+# --------------------------------------------------------------------------- #
+def test_progress_api_shape(client):
+    tid = make_task(models.TASK_RUNNING)
+    resp = client.get(f"/api/tasks/{tid}/progress")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["id"] == tid
+    assert data["status"] == models.TASK_RUNNING
+    assert data["running"] is True
+    assert 0 <= data["percent"] <= 100
+    assert data["stage_count"] == 3
+    assert isinstance(data["finished_stages"], list)
+
+
+def test_progress_api_404_for_unknown_task(client):
+    resp = client.get("/api/tasks/999999/progress")
+    assert resp.status_code == 404
+    assert resp.json()["error"] == "任务不存在"
+
+
+def test_progress_api_reports_finished_stages(client):
+    tid = make_task(models.TASK_RUNNING)
+    session = database.get_session()
+    session.add(models.Report(task_id=tid, stage=models.STAGE_SUMMARIZE, markdown="x"))
+    session.commit()
+    session.close()
+
+    data = client.get(f"/api/tasks/{tid}/progress").json()
+    assert data["finished_stages"] == [models.STAGE_SUMMARIZE]
+
+
+def test_finished_task_is_not_running(client):
+    tid = make_task(models.TASK_DONE)
+    data = client.get(f"/api/tasks/{tid}/progress").json()
+    assert data["running"] is False
+    assert data["status"] == models.TASK_DONE
+
+
+def test_detail_page_shows_progress_block_while_running(client):
+    tid = make_task(models.TASK_RUNNING)
+    html = client.get(f"/results/{tid}").text
+    assert 'id="progress-card"' in html
+    assert 'data-running="1"' in html
+    assert "处理进度" in html
+    assert "/api/tasks/" in html, "页面必须包含轮询接口地址（由脚本拼接）"
+
+
+def test_detail_page_hides_progress_block_when_done(client):
+    tid = make_task(models.TASK_DONE)
+    html = client.get(f"/results/{tid}").text
+    assert 'data-running="0"' in html, "已完成的任务不应继续轮询"
+
+
+def test_progress_written_by_worker(client):
+    """worker 跑完后进度必须收敛到 100 且标记 finished。"""
+    from app.services.queue_worker import get_worker
+
+    tid = make_task(models.TASK_PENDING)
+    get_worker().enqueue(tid)
+    wait_done(tid)
+
+    session = database.get_session()
+    task = session.get(models.Task, tid)
+    assert task.progress_percent == 100
+    assert task.progress_mode == models.PROGRESS_FINISHED
+    assert task.progress_text
+    session.close()
+
+
+def test_progress_advances_through_stages(client):
+    """pipeline 逐阶段写进度：用真实 pipeline + 假 LLM，检查中间百分比出现过。"""
+    from app.services import pipeline as pipeline_mod
+    from app.services.llm_client import LLMCallResult
+
+    import docx
+
+    tmp = Path(__import__("tempfile").mkdtemp())
+    path = tmp / "材料.docx"
+    doc = docx.Document()
+    doc.add_paragraph("案件材料正文。")
+    doc.save(str(path))
+
+    tid = make_task(models.TASK_PENDING)
+    session = database.get_session()
+    session.add(models.Attachment(task_id=tid, filename="材料.docx", stored_path=str(path), size=1))
+    session.commit()
+    session.close()
+
+    seen_percents: list[int] = []
+
+    def fake_llm(messages, *, model, temperature, max_tokens, timeout):
+        # 每次调用前记录一次当前进度
+        s = database.get_session()
+        try:
+            t = s.get(models.Task, tid)
+            seen_percents.append(t.progress_percent)
+        finally:
+            s.close()
+        return LLMCallResult(ok=True, content='{"summary":"ok"}', raw="{}", model=model)
+
+    result = pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake_llm)
+    assert result.ok, result.error
+    assert len(seen_percents) == 3, "三个阶段各调用一次"
+    assert seen_percents == sorted(seen_percents), f"进度必须单调递增，实际 {seen_percents}"
+    assert seen_percents[0] < 100
+
+    session = database.get_session()
+    assert session.get(models.Task, tid).progress_percent == 100
+    session.close()
+
+
+# --------------------------------------------------------------------------- #
+# 需求 3：失败重试
+# --------------------------------------------------------------------------- #
+def test_retry_failed_task(client):
+    tid = make_task(models.TASK_FAILED, title="会失败的")
+    session = database.get_session()
+    task = session.get(models.Task, tid)
+    task.error = "上次失败了"
+    task.progress_mode = models.PROGRESS_FINISHED
+    task.progress_percent = 100
+    session.commit()
+    session.close()
+
+    resp = client.post(
+        f"/tasks/{tid}/retry",
+        data={"csrf_token": csrf(client), "next_url": f"/results/{tid}"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert resp.headers["location"] == f"/results/{tid}"
+
+    wait_done(tid)
+    session = database.get_session()
+    task = session.get(models.Task, tid)
+    assert task.status == models.TASK_DONE
+    assert task.error is None, "重试成功后旧的错误信息必须清掉"
+    assert task.retry_count == 1
+    session.close()
+
+
+def test_retry_rejects_non_failed_task(client):
+    tid = make_task(models.TASK_DONE)
+    resp = client.post(
+        f"/tasks/{tid}/retry",
+        data={"csrf_token": csrf(client)},
+        follow_redirects=True,
+    )
+    assert "只有失败的任务可以重试" in resp.text
+
+
+def test_retry_requires_csrf(client):
+    tid = make_task(models.TASK_FAILED)
+    resp = client.post(
+        f"/tasks/{tid}/retry",
+        data={"csrf_token": "bogus"},
+        follow_redirects=True,
+    )
+    assert "页面已过期" in resp.text
+
+    session = database.get_session()
+    assert session.get(models.Task, tid).status == models.TASK_FAILED, "CSRF 失败不得改状态"
+    session.close()
+
+
+def test_retry_button_visible_only_for_failed(client):
+    failed = make_task(models.TASK_FAILED, title="失败任务")
+    done = make_task(models.TASK_DONE, title="完成任务")
+
+    failed_html = client.get(f"/results/{failed}").text
+    done_html = client.get(f"/results/{done}").text
+
+    assert f"/tasks/{failed}/retry" in failed_html
+    assert "重新分析" in failed_html
+    assert f"/tasks/{done}/retry" not in done_html
+
+
+def test_retry_button_on_results_list(client):
+    tid = make_task(models.TASK_FAILED, title="列表里的失败任务")
+    html = client.get("/results").text
+    assert f"/tasks/{tid}/retry" in html
+    assert "重试" in html
+
+
+def test_retry_clears_previous_reports_marker(client):
+    """重试会重置时间戳与错误，便于区分新旧两次运行。"""
+    tid = make_task(models.TASK_FAILED)
+    from app import models as m
+
+    session = database.get_session()
+    task = session.get(m.Task, tid)
+    task.started_at = m.utcnow()
+    task.finished_at = m.utcnow()
+    task.note = "旧备注"
+    session.commit()
+    session.close()
+
+    client.post(f"/tasks/{tid}/retry", data={"csrf_token": csrf(client)}, follow_redirects=False)
+    session = database.get_session()
+    task = session.get(m.Task, tid)
+    if task.status == models.TASK_PENDING:  # 可能已被 worker 拾取
+        assert task.started_at is None
+        assert task.note is None
+    session.close()
+
+
+# --------------------------------------------------------------------------- #
+# 需求 4：分阶段单独导出
+# --------------------------------------------------------------------------- #
+def _task_with_reports() -> int:
+    tid = make_task(models.TASK_DONE, title="导出测试")
+    session = database.get_session()
+    for stage, body in (
+        (models.STAGE_SUMMARIZE, "**摘要**\n\n原告主张被告拖欠货款。"),
+        (models.STAGE_LEGAL_BASIS, "**法规**\n\n《民法典》第五百七十七条"),
+        (models.STAGE_STRATEGY, "**思路**\n\n主张已过诉讼时效"),
+    ):
+        session.add(models.Report(task_id=tid, stage=stage, markdown=body))
+    session.commit()
+    session.close()
+    return tid
+
+
+def test_each_stage_has_its_own_export_link(client):
+    tid = _task_with_reports()
+    html = client.get(f"/results/{tid}").text
+    for stage in models.STAGES:
+        assert f"/export/task/{tid}/{stage}.md" in html, f"{stage} 缺少单独导出按钮"
+    assert html.count("导出本阶段 .md") == 3
+
+
+def test_single_stage_export_returns_markdown(client):
+    tid = _task_with_reports()
+    resp = client.get(f"/export/task/{tid}/{models.STAGE_LEGAL_BASIS}.md")
+    assert resp.status_code == 200
+    assert "text/markdown" in resp.headers["content-type"]
+    assert "attachment" in resp.headers["content-disposition"]
+    assert f"task_{tid}_{models.STAGE_LEGAL_BASIS}.md" in resp.headers["content-disposition"]
+
+    body = resp.text
+    assert "法规整理" in body, "导出内容应带阶段标题"
+    assert "民法典" in body
+    assert "原告主张被告拖欠货款" not in body, "不应混入其他阶段内容"
+
+
+def test_single_stage_export_404_for_missing_stage(client):
+    tid = _task_with_reports()
+    resp = client.get(f"/export/task/{tid}/not_a_stage.md")
+    assert resp.status_code == 404
+
+
+def test_single_stage_export_404_for_unknown_task(client):
+    resp = client.get("/export/task/999999/summarize.md")
+    assert resp.status_code == 404
+
+
+def test_no_export_link_for_unfinished_stage(client):
+    tid = make_task(models.TASK_DONE)
+    session = database.get_session()
+    session.add(models.Report(task_id=tid, stage=models.STAGE_SUMMARIZE, markdown="只有第一阶段"))
+    session.commit()
+    session.close()
+
+    html = client.get(f"/results/{tid}").text
+    assert f"/export/task/{tid}/{models.STAGE_SUMMARIZE}.md" in html
+    assert f"/export/task/{tid}/{models.STAGE_STRATEGY}.md" not in html
+    assert html.count("导出本阶段 .md") == 1
+
+
+def test_task_zip_export_still_works(client):
+    tid = _task_with_reports()
+    resp = client.get(f"/export/task/{tid}")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+
+    import io
+    import zipfile
+
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = zf.namelist()
+    assert "tasks.json" in names
+    assert any(n.startswith("reports/") and n.endswith(".md") for n in names)
+    manifest = json.loads(zf.read("tasks.json").decode("utf-8"))
+    assert manifest["task_count"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# 列表页「导出」按钮：一键导出三阶段合并文档
+# --------------------------------------------------------------------------- #
+def test_results_list_has_export_button_after_detail(client):
+    tid = _task_with_reports()
+    html = client.get("/results").text
+
+    # 按钮必须排在「详情」之后
+    detail_pos = html.index(f'href="/results/{tid}">详情')
+    export_pos = html.index(f'href="/export/task/{tid}/combined.docx"')
+    assert export_pos > detail_pos, "「导出」按钮应位于「详情」之后"
+    assert ">导出</a>" in html
+
+
+def test_results_list_export_disabled_without_report(client):
+    """还没有分析结果的任务显示灰色不可点的「导出」。"""
+    tid = make_task(models.TASK_PENDING, title="还在排队")
+    html = client.get("/results").text
+    assert f"/export/task/{tid}/combined.docx" not in html
+    assert "ghost-disabled" in html
+    assert "暂无可导出的内容" in html
+
+
+def test_combined_markdown_contains_all_three_stages(client):
+    tid = _task_with_reports()
+    resp = client.get(f"/export/task/{tid}/combined.md")
+    assert resp.status_code == 200
+    assert "text/markdown" in resp.headers["content-type"]
+    assert "attachment" in resp.headers["content-disposition"]
+
+    body = resp.text
+    for title in ("一、案情与文件分析", "二、法规整理", "三、应诉思路"):
+        assert title in body, f"缺少阶段：{title}"
+    assert "原告主张被告拖欠货款" in body
+    assert "民法典" in body
+    assert "主张已过诉讼时效" in body
+    assert "不构成法律意见" in body
+
+    # 三阶段必须按固定顺序出现
+    idx = [body.index(t) for t in ("一、案情与文件分析", "二、法规整理", "三、应诉思路")]
+    assert idx == sorted(idx), "阶段顺序必须是 一 → 二 → 三"
+
+
+def test_combined_docx_is_valid_word_file(client):
+    tid = _task_with_reports()
+    resp = client.get(f"/export/task/{tid}/combined.docx")
+    assert resp.status_code == 200
+    assert "wordprocessingml" in resp.headers["content-type"]
+    assert resp.content[:2] == b"PK", "docx 必须是 ZIP 容器"
+
+    import io
+
+    import docx
+
+    document = docx.Document(io.BytesIO(resp.content))
+    text = "\n".join(p.text for p in document.paragraphs)
+    for title in ("一、案情与文件分析", "二、法规整理", "三、应诉思路"):
+        assert any(title in p.text for p in document.paragraphs), f"缺少标题：{title}"
+    assert "原告主张被告拖欠货款" in text
+    assert "民法典" in text
+    assert "不构成法律意见" in text
+
+
+def test_combined_export_only_includes_existing_stages(client):
+    tid = make_task(models.TASK_DONE, title="只有一个阶段")
+    session = database.get_session()
+    session.add(models.Report(task_id=tid, stage=models.STAGE_SUMMARIZE, markdown="**摘要**\n\n只有第一阶段"))
+    session.commit()
+    session.close()
+
+    body = client.get(f"/export/task/{tid}/combined.md").text
+    assert "一、案情与文件分析" in body
+    assert "二、法规整理" not in body
+    assert "三、应诉思路" not in body
+
+
+def test_combined_export_404_when_no_reports(client):
+    tid = make_task(models.TASK_PENDING, title="没有报告")
+    for fmt in ("md", "docx"):
+        resp = client.get(f"/export/task/{tid}/combined.{fmt}")
+        assert resp.status_code == 404, fmt
+
+
+def test_combined_export_404_for_unknown_task(client):
+    for fmt in ("md", "docx"):
+        resp = client.get(f"/export/task/999999/combined.{fmt}")
+        assert resp.status_code == 404, fmt
+
+
+def test_combined_docx_filename_is_safe(client):
+    """标题里的非法字符不能破坏 Content-Disposition。"""
+    tid = make_task(models.TASK_DONE, title='买卖合同/纠纷:2024*test?"')
+    session = database.get_session()
+    session.add(models.Report(task_id=tid, stage=models.STAGE_SUMMARIZE, markdown="内容"))
+    session.commit()
+    session.close()
+
+    resp = client.get(f"/export/task/{tid}/combined.docx")
+    assert resp.status_code == 200
+    disposition = resp.headers["content-disposition"]
+    assert "attachment" in disposition
+    for ch in '\\/:*?"':
+        assert ch not in disposition.split("''")[-1], f"文件名含非法字符 {ch}"

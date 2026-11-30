@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% set active = 'admin' %}
+{% block title %}提示词配置 · {{ app_title }}{% endblock %}
+{% block heading %}提示词配置{% endblock %}
+
+{% block topbar_extra %}
+<div class="topbar-actions">
+  <a class="ghost" href="/admin">返回配置</a>
+  <a class="ghost" href="/admin/tasks">任务管理</a>
+  <a class="ghost" href="/admin/redaction">脱敏规则</a>
+</div>
+{% endblock %}
+
+{% block content %}
+
+<div class="notice notice-warn">
+  <strong>反幻觉要求不可删除：</strong>
+  第二阶段「法规整理」的提示词必须保留「引用须给出法律名称 + 条文号 + 来源，无法确认的必须标注『待核实』」这段约束。
+  修改后新任务立刻生效；已生成的历史报告不变。
+</div>
+
+<form method="post" action="/admin/prompts">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  {% for p in prompts %}
+  <section class="card">
+    <h2>
+      {{ p.title }}
+      <span class="muted small">key = {{ p.key }}</span>
+    </h2>
+    <label class="field checkbox">
+      <input type="checkbox" name="enabled_{{ p.key }}" {% if p.enabled %}checked{% endif %}>
+      <span>启用该阶段（取消勾选后该阶段不执行，报告中会标注「未执行」）</span>
+    </label>
+    <label class="field">
+      <span>提示词内容</span>
+      <textarea name="content_{{ p.key }}" class="rules-editor" rows="18">{{ p.content }}</textarea>
+    </label>
+    {% if p.key == 'legal_basis' %}
+      {% if '待核实' in p.content and '条文号' in p.content %}
+        <p class="small ok-text">✓ 已包含反幻觉约束</p>
+      {% else %}
+        <p class="small text-danger">⚠ 缺少「条文号 / 待核实」约束，请补回后再保存</p>
+      {% endif %}
+    {% endif %}
+  </section>
+  {% endfor %}
+
+  <div class="btn-row">
+    <button type="submit" class="primary">保存全部提示词</button>
+  </div>
+</form>
+{% endblock %}

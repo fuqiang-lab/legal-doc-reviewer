@@ -1,0 +1,21 @@
+# 运行期数据（含数据库、附件原件、加密密钥）绝不可入库
+data/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.DS_Store
+.idea/
+.vscode/
+
+# 法规库是多个应用共用的外部资源，不随本仓库发布（路径在后台「全局配置」里设置）。
+# 这里再兜底忽略一次，避免有人误把库放回项目内被提交。
+lawdb/
+
+# AI 工具的本地记忆/规则，不属于项目发布内容
+.agents/
+.acl-report/

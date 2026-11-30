@@ -1,0 +1,32 @@
+[project]
+name = "legal-doc-reviewer"
+version = "0.1.0"
+description = "局域网法律文档智能分析系统（脱敏后交 LLM 三阶段分析）"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi==0.139.0",
+    "uvicorn[standard]==0.50.2",
+    "SQLAlchemy==2.1.9",
+    "Jinja2==3.1.6",
+    "httpx==0.28.1",
+    "PyMuPDF==1.28.2",
+    "python-docx==1.2.0",
+    "Pillow==12.3.0",
+    "python-multipart==0.0.32",
+    "cryptography==50.0.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.1.1"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+filterwarnings = ["error::DeprecationWarning:pymupdf"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["app", "app.services", "app.routes"]

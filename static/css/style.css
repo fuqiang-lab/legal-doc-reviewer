@@ -1,0 +1,402 @@
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --ink: #1f2733;
+  --muted: #6b7684;
+  --line: #e3e7ec;
+  --brand: #1f4e79;
+  --brand-soft: #eaf1f8;
+  --danger: #b02a37;
+  --danger-soft: #fdecee;
+  --warn: #8a6100;
+  --warn-soft: #fff6e0;
+  --ok: #1d6f42;
+  --ok-soft: #e8f5ec;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+a { color: var(--brand); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.layout { display: flex; min-height: 100vh; }
+
+.sidebar {
+  width: 220px;
+  flex: 0 0 220px;
+  background: #16222f;
+  color: #dbe4ee;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 0;
+}
+
+.brand { display: flex; gap: 10px; align-items: center; padding: 0 18px 18px; }
+.brand-mark {
+  width: 34px; height: 34px; border-radius: 8px;
+  background: var(--brand); color: #fff;
+  display: grid; place-items: center; font-weight: 700;
+}
+.brand strong { display: block; font-size: 14px; }
+.brand small { color: #8fa2b6; font-size: 11px; }
+
+.sidebar nav { display: flex; flex-direction: column; }
+.sidebar nav a {
+  color: #c8d4e0; padding: 10px 18px; border-left: 3px solid transparent;
+}
+.sidebar nav a:hover { background: #1e2c3b; text-decoration: none; }
+.sidebar nav a.active { background: #1e2c3b; border-left-color: #4a90d9; color: #fff; }
+
+.sidebar-foot { margin-top: auto; padding: 14px 18px 0; }
+.warn-mini { font-size: 11px; color: #b9c6d3; line-height: 1.5; }
+.sidebar-foot .muted { color: #6f8299; font-size: 11px; }
+
+/* min-width: 0 是必需的：作为 flex 子项，默认 min-width:auto 会让宽表格
+   把 .content 撑得比视口还宽，顶栏与提示横幅会一起被挤出可视区。
+   设为 0 后溢出被 .table-scroll 接手，页面本体不再横向滚动。
+
+   宽度铺满：flex: 1 已让它吃掉侧栏以外的全部宽度，**不要**再加 max-width，
+   否则宽屏（1920/2560）右侧会留一大片空白，看起来「没铺满全屏」。 */
+.content { flex: 1; min-width: 0; padding: 22px 28px 40px; }
+
+.topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
+.topbar h1 { font-size: 20px; margin: 0; font-weight: 600; }
+.topbar-actions { display: flex; gap: 8px; }
+.inline-filter { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* 按钮/链接按钮在 flex 行里默认可压缩，会被挤成「筛/选」「导出全/部」多行；
+   一律禁止收缩与换行，空间不够时让整行折行而不是折文字。 */
+.inline-filter button,
+.inline-filter .ghost,
+.inline-filter .primary,
+.toolbar button { flex: 0 0 auto; white-space: nowrap; }
+/* select 有全局 width:100%，在筛选行里会吃掉整行，这里给它固定上限 */
+.inline-filter select { flex: 0 0 auto; width: auto; min-width: 9rem; max-width: 12rem; }
+
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 18px 20px;
+  margin-bottom: 16px;
+}
+.card-soft { background: #fbfcfd; }
+.card h2 { font-size: 15px; margin: 0 0 12px; font-weight: 600; }
+
+.field { display: block; margin-bottom: 14px; }
+.field span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.field input[type="text"], input[type="password"], input[type="url"], input[type="number"], select, textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 14px;
+  font-family: inherit;
+  background: #fff;
+  color: var(--ink);
+}
+textarea { min-height: 120px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+input:focus, textarea:focus, select:focus { outline: 2px solid #cfe1f5; border-color: #9bc0e4; }
+
+.dropzone {
+  border: 2px dashed #c6d2de;
+  border-radius: 10px;
+  padding: 26px;
+  text-align: center;
+  background: #fafcfe;
+  margin-bottom: 14px;
+}
+.dropzone.dragging { border-color: #4a90d9; background: var(--brand-soft); }
+.dz-main { margin: 0 0 6px; font-size: 15px; }
+.dz-hint { margin: 0; color: var(--muted); font-size: 12px; }
+.dropzone input[type="file"] { margin-top: 14px; max-width: 100%; }
+.linklike { color: var(--brand); cursor: pointer; text-decoration: underline; }
+.dz-summary { margin: 12px 0 0; font-size: 12px; color: var(--brand); }
+
+/* 待提交文件列表：名称弹性省略，大小与删除按钮固定在右侧 */
+.file-list { list-style: none; padding: 0; margin: 14px 0 0; text-align: left; }
+.file-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  background: #fff; border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 10px; margin-bottom: 6px; font-size: 13px;
+}
+.file-list .fname {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.file-list .fsize { flex: 0 0 auto; color: var(--muted); white-space: nowrap; }
+.file-list .file-del {
+  flex: 0 0 auto;
+  background: #fff; color: var(--danger);
+  border: 1px solid #e6c2c7; border-radius: 6px;
+  padding: 2px 10px; font-size: 12px; line-height: 18px; cursor: pointer;
+}
+.file-list .file-del:hover { background: var(--danger-soft); text-decoration: none; }
+
+button, .primary {
+  display: inline-block;
+  background: var(--brand); color: #fff;
+  border: 1px solid var(--brand);
+  border-radius: 8px;
+  padding: 9px 18px;
+  font-size: 14px; font-family: inherit;
+  cursor: pointer;
+}
+button:hover, .primary:hover { background: #1a4266; text-decoration: none; }
+button:disabled { opacity: .6; cursor: default; }
+.ghost {
+  background: #fff; color: var(--brand);
+  border: 1px solid #c7d6e4; border-radius: 8px;
+  padding: 7px 14px; font-size: 13px; cursor: pointer;
+  display: inline-block;
+}
+.ghost:hover { background: var(--brand-soft); text-decoration: none; }
+.danger-btn { background: var(--danger); border-color: var(--danger); }
+
+.notice { border-radius: 8px; padding: 12px 16px; margin: 12px 0; font-size: 13px; }
+.notice ul { margin: 6px 0 0; padding-left: 20px; }
+.notice-warn { background: var(--warn-soft); border: 1px solid #f0dcae; color: #6b4b00; }
+.notice-error { background: var(--danger-soft); border: 1px solid #f3c1c7; color: #7d1e28; }
+.notice-ok { background: var(--ok-soft); border: 1px solid #bfe0ca; color: #17532f; }
+
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th, .table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.table th { color: var(--muted); font-weight: 600; font-size: 12px; background: #fafbfc; }
+.table-compact th, .table-compact td { padding: 7px 9px; }
+.table tbody tr:hover { background: #fafcfe; }
+
+.badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px;
+  font-size: 11px; line-height: 18px; white-space: nowrap;
+}
+.badge-pending { background: #eef1f5; color: #4a5563; }
+.badge-running { background: #e8f0fb; color: #1f4e79; }
+.badge-done, .badge-ok { background: var(--ok-soft); color: var(--ok); }
+.badge-failed { background: var(--danger-soft); color: var(--danger); }
+.badge-empty { background: var(--warn-soft); color: var(--warn); }
+.badge-skipped { background: #f0edf9; color: #5b3fa8; }
+
+.meta-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px 20px; font-size: 13px;
+}
+.meta-grid > div { display: flex; gap: 8px; min-width: 0; }
+.meta-grid .muted { flex: 0 0 auto; min-width: 60px; }
+/* 值可能很长（模型名、IP），过长时省略而不是把整行撑破 */
+.meta-grid > div > :not(.muted) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.text-danger { color: var(--danger); }
+.text-ok { color: var(--ok); }
+.text-warn { color: #8a6100; }
+.sub-head {
+  margin: 22px 0 6px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--line);
+  font-size: 13px;
+  color: #33465c;
+}
+.att-line { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.att-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.report .markdown { font-size: 14px; }
+.markdown h2, .markdown h3, .markdown h4 { font-size: 14px; margin: 16px 0 8px; }
+.markdown p { margin: 6px 0; }
+.markdown ul { margin: 6px 0; padding-left: 22px; }
+.markdown blockquote {
+  margin: 10px 0; padding: 8px 14px;
+  border-left: 3px solid #d6b36a; background: var(--warn-soft); color: #5c4300;
+  font-size: 13px;
+}
+.markdown code { background: #f0f2f5; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.md-table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
+.md-table td { border: 1px solid var(--line); padding: 6px 9px; vertical-align: top; }
+.md-table tr:first-child td { background: #f7f9fb; font-weight: 600; }
+
+.stage-index {
+  display: inline-grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--brand); color: #fff; font-size: 12px; margin-right: 6px;
+}
+
+.toast {
+  border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px;
+  border: 1px solid var(--line); background: #fff;
+}
+.toast-success { background: var(--ok-soft); border-color: #bfe0ca; color: #17532f; }
+.toast-error { background: var(--danger-soft); border-color: #f3c1c7; color: #7d1e28; }
+.toast-info { background: var(--brand-soft); border-color: #cfe1f5; color: #1f4e79; }
+
+.empty { text-align: center; padding: 48px 0; color: var(--muted); }
+.process { padding-left: 20px; margin: 0 0 8px; font-size: 13px; }
+.foot { color: var(--muted); font-size: 12px; margin-top: 24px; }
+
+.btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+.rules-editor { min-height: 460px; font-size: 13px; line-height: 1.6; }
+/* 宽屏自适应：内容区铺满后，两列表单在 1920+ 上会拉得过宽，
+   改为按可用宽度自动分栏；窄屏仍退回单列（下方媒体查询兜底）。 */
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+.field.checkbox { display: flex; align-items: flex-start; gap: 8px; }
+.field.checkbox input { margin-top: 4px; }
+.field.checkbox span { margin: 0; font-size: 13px; color: var(--ink); }
+.login-card { max-width: 420px; }
+.login-card input[type="password"] { max-width: 100%; }
+.ok-text { color: var(--ok); }
+.preview-box {
+  background: #f7f9fb; border: 1px solid var(--line); border-radius: 8px;
+  padding: 12px 14px; white-space: pre-wrap; word-break: break-word;
+  font-family: inherit; font-size: 13px; margin: 0;
+}
+@media (max-width: 900px) {
+  .layout { flex-direction: column; }
+  .sidebar { width: 100%; flex: none; }
+  .grid-2 { grid-template-columns: 1fr; }
+}
+
+/* ---------- 处理进度 ---------- */
+.progress-card[hidden] { display: none; }
+.progress-track {
+  height: 10px;
+  background: #eef1f5;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 4px 0 10px;
+}
+.progress-fill {
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, #4a90d9, #1f4e79);
+  border-radius: 999px;
+  transition: width .4s ease;
+}
+.progress-text { margin: 0 0 10px; font-size: 13px; color: var(--ink); }
+
+.stage-steps {
+  list-style: none; padding: 0; margin: 0;
+  display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px;
+}
+.stage-steps li { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.stage-steps .step-dot {
+  width: 9px; height: 9px; border-radius: 50%;
+  background: #cfd6de; display: inline-block;
+}
+.stage-steps li.step-done { color: var(--ok); font-weight: 600; }
+.stage-steps li.step-done .step-dot { background: var(--ok); }
+
+/* ---------- 报告标题行与分阶段导出 ---------- */
+.report-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.stage-export { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+
+/* ---------- 行内表单/操作 ---------- */
+.inline-form { display: inline; }
+.row-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.row-actions form { display: inline; margin: 0; }
+.row-actions .ghost, .row-actions button { padding: 4px 10px; font-size: 12px; }
+.ghost-disabled {
+  color: #a9b3bf;
+  border-color: var(--line);
+  background: #f7f8fa;
+  cursor: not-allowed;
+}
+.ghost-disabled:hover { background: #f7f8fa; text-decoration: none; }
+
+/* ---------- 分析结果表：固定布局，避免「案件名称」挤爆其它列 ----------
+   要点：
+   1) 除「案件名称」外每列都有确定宽度，案件名称是唯一弹性列，吃掉剩余空间；
+   2) 表格设了 min-width，窄屏时由外层 .table-scroll 横向滚动，
+      **不要**退回 table-layout:auto —— 那会让浏览器按最小内容宽度分配，
+      案件名称被压成一字一行，正是本需求要修的问题。 */
+.table-scroll {
+  overflow-x: auto;
+  /* 与 .content 的负外边距配合，滚动条出现时也不挤压其它元素 */
+  padding-bottom: 2px;
+}
+.table-results {
+  table-layout: fixed;
+  width: 100%;
+  /* 7 个固定列合计约 910px（含单元格内边距），再给「案件名称」留 200px 可读宽度；
+     容器不足 1120px 时由 .table-scroll 横向滚动，而不是把案件名称压成一字一行。 */
+  min-width: 1120px;
+}
+.table-results col.w-id { width: 3.2rem; }
+.table-results col.w-title { width: auto; }        /* 唯一弹性列，吃掉剩余宽度 */
+.table-results col.w-status { width: 6.2rem; }
+.table-results col.w-attach { width: 15rem; }
+.table-results col.w-num { width: 4rem; }
+.table-results col.w-time { width: 10.5rem; }
+.table-results col.w-duration { width: 5.5rem; }
+.table-results col.w-ops { width: 12.5rem; }
+
+.table-results td, .table-results th { overflow: hidden; }
+.table-results .col-title { overflow: hidden; }
+
+/* 长标题单行省略，鼠标悬停看完整标题（title 属性） */
+.title-link {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-clamp {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.nowrap { white-space: nowrap; }
+
+/* 附件列：名字超长时截断，状态徽标不被挤走 */
+.table-results .att-line { flex-wrap: nowrap; }
+.table-results .att-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+.table-results .row-actions { flex-wrap: nowrap; }
+
+/* ---------- 后台任务管理 ---------- */
+.toolbar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.table-tasks { table-layout: fixed; width: 100%; min-width: 1000px; }
+.table-tasks .col-check { width: 2.4rem; }
+.table-tasks .col-id { width: 3.2rem; }
+.table-tasks .col-title { width: auto; }
+.table-tasks .col-status { width: 6rem; }
+.table-tasks .col-num { width: 4rem; }
+.table-tasks .col-time { width: 10.5rem; }
+.table-tasks .col-ops { width: 9rem; }
+.table-tasks td, .table-tasks th { overflow: hidden; }
+.table-tasks .row-actions { flex-wrap: nowrap; }
+
+.bulk-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: #fafbfc;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.bulk-bar button:disabled { opacity: .5; cursor: default; }
+.bulk-bar label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.retry-inline { margin-top: 8px; }
+.retry-inline button { padding: 6px 14px; font-size: 13px; }

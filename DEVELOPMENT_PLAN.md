@@ -1,0 +1,294 @@
+# 法律文档分析系统 — 开发方案
+
+> 本文档是项目的**唯一事实来源**。新会话做开发时，先读完本文，再按「六、实施顺序」逐步推进。
+> 文档中所有"已实测"标记都来自方案阶段在本机的真实运行结果，未实测的已明确标注。
+
+---
+
+## 〇、项目定位
+
+局域网内网使用的**法律文档智能分析系统**。用户上传法律相关文件（起诉状、判决书、合同、证据材料等），由大模型完成结构化分析，产出：
+
+1. **案情分析报告**（摘要 / 争议焦点 / 时间线 / 关键事实）
+2. **法规整理**（案件涉及的法律规定，逐条给出来源与条文号）
+3. **应诉思路**（抗辩要点 / 举证方向 / 风险提示）
+
+核心约束：**文件在送入 LLM 之前必须脱敏**，当事人的身份证号、手机号等敏感信息不得离开本机。
+
+---
+
+## 一、技术栈（已实测确认）
+
+| 项 | 选型 | 实测结论 |
+|---|---|---|
+| 语言 | Python 3.14.5 | 本机 `C:\Program Files\Python314\python.exe` |
+| Web | FastAPI 0.139.0 + Uvicorn 0.50.2 | 已安装可导入 |
+| ORM | SQLAlchemy | **实测装到 2.1.9 并跑通 ORM 增删查** |
+| 数据库 | SQLite（WAL + busy_timeout=30s） | 已验证可用 |
+| 模板 | Jinja2 3.1.6 + 原生 JS | 已安装 |
+| HTTP | httpx 0.28.1 | 已安装 |
+| PDF | PyMuPDF 1.28.2 | 已安装，`import fitz` 工作（**建议改用 `import pymupdf`，`fitz` 已弃用**） |
+| DOCX | python-docx 1.2.0 | 已安装 |
+| 图片 | Pillow 12.3.0 | 已安装 |
+| 测试 | pytest 9.1.1 | 已安装 |
+| 老式 .doc | LibreOffice 26.8.3.1（winget 可装） | **本机未安装**，需执行 `winget install --id TheDocumentFoundation.LibreOffice -e` |
+
+**已决策事项（用户明确选择，不要更改）：**
+
+- ✅ 技术栈用 Python + FastAPI（不用 Go）
+- ✅ `.doc` 处理**只走 LibreOffice**，不做 WPS COM / 纯文本兜底
+
+---
+
+## 二、需求 → 设计映射
+
+| # | 用户需求 | 设计决策 | 落点 |
+|---|---|---|---|
+| 0 | 上传法律文件 → LLM 分析 → 报告 + 法规整理 + 应诉思路；文件脱敏 | 三阶段提示词流水线；**脱敏在入库前完成** | `services/pipeline.py`、`services/redact.py` |
+| 1 | 局域网 Web、多用户提交、顺序执行、可配并发 | 单一 `QueueWorker` 线程 + `ThreadPoolExecutor(max_workers=N)` | `services/queue_worker.py` |
+| 2 | 上传页支持 doc/docx/pdf/图片 | 拖拽多文件表单 | `routes/submit.py` |
+| 3 | 后台配提示词、LLM API、模型参数；导出任务记录 | `PromptTemplate` / `LLMSettings` 表 + ZIP 导出 | `routes/admin.py`、`routes/export.py` |
+| 4 | 局域网用户免登录提交；后台按任务记录、不区分用户 | 提交/结果页**无认证**；后台配置页**单口令 + Session** | `middleware/auth.py` |
+| 5 | 结果列表 + 详情 | `/results` 列表、`/results/{id}` 详情 | `routes/results.py` |
+
+### 2.1 脱敏必须在入库前（关键红线）
+
+```
+上传原文件 ──► 抽取文本 ──► 规则脱敏 ──► 入库(已脱敏文本) ──► 拼提示词 ──► LLM
+                  │
+                  └──► 原文件存盘（受 store_original 开关控制）
+```
+
+**为什么不能放在 LLM 之后**：原文一旦进入提示词，身份证号就已经发给了第三方 API，事后脱敏毫无意义。
+
+脱敏规则（后台可增删）：
+
+- 身份证号、手机号、银行卡号、统一社会信用代码、车牌号、邮箱、详细地址
+- 每处替换为**带序号的占位符**，如 `[身份证#1]`、`[手机号#2]`
+- 替换记录写入 `RedactionRecord`，供详情页展示"共脱敏 7 处"
+
+**明确不做**：人名、公司名替换。理由：会把「张三诉李四」变成「[人名]诉[人名]」，直接摧毁法律分析语义。此限制须写进 README 与后台页面提示。
+
+### 2.2 并发与"顺序"的统一
+
+需求写的"顺序提交给 LLM 执行（可以设置并发数量）"，实现为：**任务按 FIFO 出队**，**同时在跑的数量受 `max_workers` 限制**。
+
+- `max_workers=1` → 严格串行
+- `max_workers=4` → 最多 4 个并发
+
+两种诉求是同一机制的两个取值，不需要两套代码。
+
+**用线程池而非 asyncio**：文档解析（PyMuPDF / python-docx / LibreOffice 子进程）全是阻塞 IO，放线程池比塞进事件循环更简单可靠。
+
+### 2.3 三阶段提示词
+
+| 阶段 | key | 输出内容 | 可配 |
+|---|---|---|---|
+| 1. 文件分析 | `summarize` | 摘要、争议焦点、时间线、关键事实 | ✅ |
+| 2. 法规整理 | `legal_basis` | 案件涉及的法律规定（条文 + 来源） | ✅ |
+| 3. 应诉思路 | `strategy` | 抗辩要点、举证方向、风险点 | ✅ |
+
+**反幻觉硬性要求**：`legal_basis` 阶段提示词必须强制「引用须给出法律名称 + 条文号 + 来源；无法确认的必须标注『待核实』」。宁可标注不确定，**绝不允许编造法条**。
+
+### 2.4 图片与扫描件
+
+- 多模态模型（`model_type=multimodal`）→ 图片 base64 进 `image_url` 字段
+- 纯文本模型 + 图片附件 → 该附件标记 `extract_status=skipped`，理由写入 `extract_error`，**并在报告中显式说明"因模型不支持图像，N 个图片附件未参与分析"**
+- **禁止**假装分析过（对齐「不静默丢数据」约定）
+
+### 2.5 .doc 处理
+
+`soffice --headless --convert-to docx` 子进程转换后再走 python-docx。
+
+- 缺失 LibreOffice 时：该附件 `extract_status=failed`，`extract_error="缺少 LibreOffice，无法解析 .doc"`
+- **任务继续处理其余文件**，最终状态仍可为 `done`
+- 详情页红字提示
+
+---
+
+## 三、目录结构
+
+```
+D:\Coding\legal-doc-reviewer\
+├── AGENTS.md                 # 项目约定
+├── DEVELOPMENT_PLAN.md        # 本文件
+├── README.md
+├── pyproject.toml
+├── run.py                    # start / stop / status / check / test / db-init
+├── app/
+│   ├── __init__.py
+│   ├── main.py               # FastAPI 入口 + 中间件链 + 路由注册
+│   ├── settings.py           # 路径常量、端口、版本
+│   ├── database.py           # 引擎 + WAL + user_version 幂等迁移
+│   ├── models.py             # 数据模型
+│   ├── crypto.py             # Fernet 加密 API Key
+│   ├── auth.py               # 后台单口令 Session 认证中间件
+│   ├── flash.py              # flash 消息（可选）
+│   ├── services/
+│   │   ├── __init__.py
+│   │   ├── extract.py        # docx/pdf/doc/image → text（工具路径可注入）
+│   │   ├── redact.py         # 脱敏（纯函数，无 IO）
+│   │   ├── budget.py         # token 预算与优先级截断
+│   │   ├── llm_client.py     # OpenAI 兼容调用（call_llm_fn 可注入）
+│   │   ├── pipeline.py       # 三阶段编排（call_llm_fn 可注入）
+│   │   ├── queue_worker.py   # FIFO + 线程池
+│   │   └── exporter.py       # ZIP 导出
+│   └── routes/
+│       ├── __init__.py
+│       ├── submit.py
+│       ├── results.py
+│       ├── admin.py
+│       └── export.py
+├── templates/
+│   ├── base.html
+│   ├── submit.html
+│   ├── results.html
+│   ├── result_detail.html
+│   └── admin/
+│       ├── login.html
+│       ├── settings.html
+│       └── prompts.html
+├── static/css/style.css
+├── tests/
+│   ├── conftest.py
+│   ├── test_redact.py
+│   ├── test_budget.py
+│   ├── test_extract.py
+│   ├── test_pipeline.py
+│   ├── test_queue.py
+│   └── test_web.py
+├── scripts/
+│   └── e2e_demo.py           # 端到端演练（假 LLM）
+└── data/                     # db / attachments / temp（gitignore）
+```
+
+---
+
+## 四、数据模型
+
+```
+Task            id, title, status(pending/running/done/failed),
+                created_at, started_at, finished_at, error,
+                llm_model, tokens_used, redaction_count,
+                client_ip, note
+Attachment      id, task_id, filename, stored_path, size, mime,
+                extract_status(ok/empty/failed/skipped),
+                extract_error, page_count, char_count
+ExtractedText   id, attachment_id, text_masked   ← 只存脱敏后文本
+RedactionRecord id, task_id, kind, placeholder, origin_snippet(截断至20字)
+PromptTemplate  id, key(summarize/legal_basis/strategy, unique), title, content, enabled
+LLMSettings     单行(id=1): api_url, api_key_encrypted, model, model_type(text/multimodal),
+                context_window, max_tokens, temperature, max_workers, redact_enabled,
+                store_original, req_timeout
+Report          id, task_id, stage, raw_json, markdown
+```
+
+**单行配置表用 `id=1` 约束**：避免"多份配置谁生效"的歧义（参照项目 `LLMConfig.is_active` 多行方案的历史包袱）。
+
+**索引**：`Task.status`、`Task.created_at`、`Attachment.task_id`。
+
+---
+
+## 五、验收标准（可执行、可取证）
+
+| # | 验收项 | 判定方式 |
+|---|---|---|
+| A1 | 环境自检通过 | `python run.py check` 退出码 0，输出 PyMuPDF / python-docx / LibreOffice 状态 |
+| A2 | 单测全绿 | `python -m pytest tests -q` 全通过 |
+| A3 | 脱敏有效性 | 单测：身份证/手机号/银行卡样本 → 输出不含原串，占位符与记录一致 |
+| A4 | 上传与解析 | 上传 docx + pdf + png → 任务完成，附件状态符合预期 |
+| A5 | 并发可控 | `max_workers=1` 两任务时间不重叠；`=2` 重叠。**用假 LLM（sleep 1s）验证** |
+| A6 | 结果页 | `/results` 每任务一行；点进详情见三阶段报告与附件列表 |
+| A7 | 后台可配 | 改提示词后新任务使用新提示词（断言请求体含新关键字） |
+| A8 | 导出 | ZIP 含 `tasks.json` + 报告 md + 附件原件，可正常解压 |
+| A9 | .doc 路径 | 装 LibreOffice 则 `ok`；未装则该附件 `failed` 且任务仍 `done`，详情页有提示 |
+
+**A5 / A7 / A9 全部使用可注入的假 LLM 与假转换器**，不消耗真实 token，可离线跑。
+
+---
+
+## 六、实施顺序（每步独立验证）
+
+每一步完成后**必须跑对应验证并把命令+输出贴进汇报**，不许"没跑过就说通过"。
+
+| 步 | 内容 | 验证 | 对应验收 |
+|---|---|---|---|
+| 1 | pyproject + `run.py check` + 空 FastAPI 能起 | `python run.py check`；访问 `/health` | A1 |
+| 2 | `redact.py` + `budget.py` + 单测 | `pytest tests/test_redact.py tests/test_budget.py -q` | A3 |
+| 3 | `extract.py` + 构造测试文件单测 | `pytest tests/test_extract.py -q` | A4 部分 |
+| 4 | `models.py` + 迁移 + `pipeline.py`（假 LLM） | `pytest tests/test_pipeline.py -q` | — |
+| 5 | `queue_worker.py` + 并发测试 | `pytest tests/test_queue.py -q` | A5 |
+| 6 | 提交页 / 结果页 / 详情页 | `pytest tests/test_web.py -q` + 手工上传 | A4、A6 |
+| 7 | 后台配置页 + 提示词 + 导出 | 手工 + 单测 | A7、A8 |
+| 8 | `scripts/e2e_demo.py` 端到端 | `python scripts/e2e_demo.py` | A1–A9 |
+
+**依赖关系**：步骤 2、3 是纯函数/纯解析层，不依赖数据库，**优先完成**，能最早锁定正确性基础。
+
+---
+
+## 七、复用参照项目的经验（已验证的做法）
+
+参照：`D:\Coding\legal-mail-router`（同一作者、同域项目）。以下模式**直接借鉴**：
+
+1. **`prompt_budget.py` 的中文 token 标定**：`CHARS_PER_TOKEN = 0.85`，来自 10000 字真实中文语料实测。宁可高估 token 也不能低估，否则请求超窗。原注释说明旧系数 1.5 会把 token 低估 1.83 倍。
+2. **优先级截断**：附件优先丢（按附件边界整块丢）→ 正文从尾部截 → **提示词模板永不裁剪**。
+3. **上下文窗口探测四层降级**：查已知模型表 → 模型名关键词（`128k`/`1m`）→ `/v1/models` 接口 → 默认值。
+4. **JSON 容错解析**：补尾逗号、转义未转义换行、提取 JSON 片段。
+5. **SQLite 配置**：`PRAGMA journal_mode=WAL` + `foreign_keys=ON` + `busy_timeout=30000`。
+6. **`PRAGMA user_version` 做 schema 版本**，`init_db()` 里幂等 `ALTER TABLE` 补列（`create_all()` 不会给已存在的表加字段）。
+7. **UI 结构**：侧边栏 + 主内容区 + toast + CSRF meta 注入。
+
+**不要复用**：`legal-mail-router` 的邮件语义模型（`EmailLog` 等）与其同步内联处理逻辑——本项目是队列驱动的多任务系统，生命周期模型不同。
+
+---
+
+## 八、风险与应对
+
+| 风险 | 影响 | 应对 |
+|---|---|---|
+| 真实 LLM 吐非 JSON | 解析失败 | 容错解析 + 失败降级为纯文本报告并标注 |
+| 长文档超上下文 | 400 或静默截断 | budget 按优先级截断，报告注明"已截断 X 字" |
+| 局域网无认证被滥用 | 乱提交 | 提交端**限流**（IP + 分钟）+ 文件数/大小上限；后台口令独立 |
+| 脱敏漏项 | 隐私外泄 | README 明确「规则脱敏不是银弹」，人名/公司名不处理，敏感件可关存盘 |
+| LibreOffice 子进程中文路径 | 乱码 | 固定 `-env:UserInstallation` 隔离 profile；路径用 `pathlib`，显式 UTF-8 |
+| API Key 明文 | 泄露 | Fernet 加密，密钥存 `data/.encryption_key`，**gitignore**，跨机器必须一起复制 |
+
+---
+
+## 九、项目约定（写入 AGENTS.md）
+
+1. **外部 IO 全部可注入**：`call_llm_fn`、`convert_fn`、`sleep` 等，保证测试离线可跑
+2. **纯函数不得引入 DB / 网络依赖**：`redact.py`、`budget.py` 必须可直接单测
+3. **不静默丢弃数据**：解析失败/截断/跳过必须在数据模型留痕，并在报告中说明
+4. **测试绝不碰真实 `data/`**：`conftest.py` 用环境变量把 DB / 附件目录指向临时路径
+5. **中文注释与用户可见文案**（使用者是中文用户）
+6. **敏感字段必须走 `crypto.encrypt`**，不新增硬编码密钥/默认口令
+7. **新增表列必须写进幂等迁移**，不能只改 `models.py`
+
+**验证命令（提交前必做）：**
+
+```powershell
+python -m pytest tests -q
+python run.py check
+python scripts/e2e_demo.py
+```
+
+---
+
+## 十、端口与网络
+
+- 默认端口 **8030**（8020 已被 `legal-mail-router` 占用，8021 已被他进程监听）
+- 监听 `0.0.0.0` 以便局域网访问
+- 启动时打印本机所有可用局域网 IP，方便告诉同事访问地址
+
+---
+
+## 十一、交付时的必要说明
+
+README 必须写清：
+
+1. **脱敏能力边界**：正则规则覆盖证件/电话/卡号等结构化信息，**不处理姓名、公司名**；不能替代人工审核
+2. **API Key 迁移**：跨机器必须复制 `data/.encryption_key`，否则已存 Key 解不开
+3. **`.doc` 依赖**：需 LibreOffice，`winget install --id TheDocumentFoundation.LibreOffice -e`
+4. **模型选择**：纯文本模型无法读图片，需 `model_type=multimodal` 才能分析扫描件
+5. **免责声明**：输出为辅助分析结果，不构成法律意见
