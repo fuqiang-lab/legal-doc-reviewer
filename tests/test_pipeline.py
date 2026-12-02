@@ -69,7 +69,7 @@ DEFAULT_RESPONSES = {
         "disputes": ["货款是否已支付"],
         "timeline": [{"date": "2023-01-01", "event": "签订合同"}],
         "key_facts": ["合同约定 30 日付款"],
-        "parties": [{"name": "张三", "role": "原告"}],
+        "parties": [{"name": "ZS", "role": "原告"}],
         "amounts": ["120000 元"],
         "missing_info": [],
     },
@@ -179,6 +179,19 @@ def test_request_body_never_contains_raw_sensitive_data(env):
         assert secret not in fake.full_text, f"请求体泄露了 {secret}"
     assert "[身份证#1]" in fake.full_text, "请求体应包含脱敏占位符"
     assert result.redaction_count >= 2
+
+
+def test_request_body_never_contains_raw_person_name(env):
+    """人名同样不得进入请求体：应已被替换为拼音首字母化名。"""
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}。")
+    tid = create_task([("起诉状.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+
+    result = pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    assert result.ok is True, result.error
+    assert "张三" not in fake.full_text, "原文人名不得进入 LLM 请求体"
+    assert "ZS" in fake.full_text, "请求体应包含人名化名"
 
 
 def test_masked_text_is_what_gets_persisted(env):

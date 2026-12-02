@@ -112,7 +112,8 @@ def test_submit_page_renders_with_redaction_warning(client):
     assert resp.status_code == 200
     text = resp.text
     assert "提交法律文件" in text
-    assert "人名" in text and "公司名" in text, "页面必须提示人名/公司名不脱敏"
+    assert "人名" in text and "公司名" in text, "页面必须说明人名/公司名的脱敏方式"
+    assert "拼音首字母" in text, "页面必须说明按拼音首字母脱敏"
     assert "身份证#1" in text or "身份证" in text
     assert 'type="file"' in text
     assert "multiple" in text, "需要支持多文件上传"
@@ -315,7 +316,7 @@ def test_a6_detail_shows_three_stage_reports_and_attachments(client):
     assert "缺少 LibreOffice" in html, "解析失败原因必须显示"
     assert "未参与分析" in html, "告警区必须显式列出未参与附件"
     assert "身份证#1" in html
-    assert "人名、公司名按设计" in html
+    assert "人名、公司名按设计" in html and "拼音首字母" in html
 
 
 def test_detail_escapes_html_from_model_output(client):

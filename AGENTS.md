@@ -9,8 +9,9 @@
 
 ## 2. 纯函数不得引入 DB / 网络依赖
 
-`app/services/redact.py`、`app/services/redact_rules.py`、`app/services/budget.py`
-只能有标准库依赖（`re` / `dataclasses` / `pathlib`），必须可以直接单测。
+`app/services/redact.py`、`app/services/redact_rules.py`、`app/services/pinyin.py`、
+`app/services/budget.py` 只能有标准库依赖（`re` / `dataclasses` / `pathlib`）与纯 Python 的
+`pypinyin`（拼音首字母转换，已固定版本），**不得引入 DB / 网络依赖**，必须可以直接单测。
 
 ## 3. 脱敏必须在入库之前（红线）
 
@@ -20,7 +21,9 @@
 
 - `ExtractedText.text_masked` 只存脱敏后文本，原文只存在于内存，用完即弃；
 - **原文绝不进入 LLM 请求体**，测试逐个请求体断言；
-- **人名、公司名不做替换**（会摧毁法律语义），此限制必须同时出现在 README 与后台页面。
+- **人名、公司名按拼音首字母替换**（张三 → `ZS`、华南公司 → `HNGS`；首字母相同的不同主体
+  追加 `_A` / `_B` 区分），角色词（原告/被告/…）原样保留。实现见 `app/services/pinyin.py`；
+  此约定必须同时出现在 README 与后台页面。
 
 ## 4. 不静默丢弃数据
 

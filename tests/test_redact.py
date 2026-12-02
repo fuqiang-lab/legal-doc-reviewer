@@ -53,14 +53,26 @@ def test_a3_no_sensitive_string_survives(parsed):
 
 def test_a3_placeholders_match_records(parsed):
     res = redact.redact_text(SAMPLE, parsed.rules)
-    placeholders_in_text = set(re.findall(r"\[[^\]]+#\d+\]", res.text))
-    placeholders_in_records = {item.placeholder for item in res.items}
-    assert placeholders_in_text == placeholders_in_records, "占位符与替换记录不一致"
-    # 每种类型的序号从 1 开始连续编号
-    for kind in {item.kind for item in res.items}:
+    # 占位符型（身份证/手机号…）用 [类型#序号]；化名型（人名/公司名）用拼音首字母。
+    # 两类都要「文本里出现的」与「替换记录里的」完全一致。
+    bracket_in_text = set(re.findall(r"\[[^\]]+#\d+\]", res.text))
+    bracket_in_records = {i.placeholder for i in res.items if i.placeholder.startswith("[")}
+    assert bracket_in_text == bracket_in_records, "占位符与替换记录不一致"
+
+    alias_in_records = {i.placeholder for i in res.items if not i.placeholder.startswith("[")}
+    for code in alias_in_records:
+        assert code in res.text, f"化名 {code} 不在脱敏后文本中"
+        assert code.isascii() and code.replace("_", "").isalpha(), f"化名应是拼音首字母：{code}"
+
+    # 每种类型的序号从 1 开始连续编号（仅占位符型）
+    for kind in {i.kind for i in res.items if i.placeholder.startswith("[")}:
         nums = sorted(
             int(m.group(1))
-            for m in (re.match(rf"\[{re.escape(kind)}#(\d+)\]$", p) for p in placeholders_in_records)
+            for m in (
+                re.match(rf"\[{re.escape(kind)}#(\d+)\]$", i.placeholder)
+                for i in res.items
+                if i.placeholder.startswith("[")
+            )
             if m
         )
         assert nums == list(range(1, len(nums) + 1)), f"{kind} 占位符序号不连续：{nums}"
@@ -89,17 +101,92 @@ def test_id_card_not_swallowed_by_bank_card_rule(parsed):
     assert kinds == ["身份证"], f"身份证被错误归类：{kinds}"
 
 
-def test_names_are_not_redacted(parsed):
-    """明确不做人名替换（法律语义需要）。"""
+def test_person_names_become_pinyin_initials(parsed):
+    """人名按拼音首字母化名：「原告张三」→「原告ZS」，角色词原样保留。"""
     res = redact.redact_text("原告张三诉被告李四，第三人王五。", parsed.rules)
-    for name in ("张三", "李四", "王五"):
-        assert name in res.text, f"人名 {name} 不应被脱敏"
+    assert "张三" not in res.text and "李四" not in res.text and "王五" not in res.text
+    assert "原告ZS" in res.text
+    assert "被告LS" in res.text
+    # 「诉」字不能被吃掉，否则句子结构就断了
+    assert "诉" in res.text
 
 
-def test_company_name_not_redacted(parsed):
-    text = "被告北京华夏腾达建筑工程有限公司拒不付款。"
-    res = redact.redact_text(text, parsed.rules)
-    assert "北京华夏腾达建筑工程有限公司" in res.text
+def test_company_names_become_pinyin_initials(parsed):
+    """公司名按拼音首字母化名：华南公司 → HNGS（去掉「有限公司」等组织形式词）。"""
+    res = redact.redact_text("被告北京华夏腾达建筑工程有限公司拒不付款。", parsed.rules)
+    assert "北京华夏腾达建筑工程有限公司" not in res.text
+    assert "BJHXTDJZGCGS" in res.text
+    # 角色词保留
+    assert res.text.startswith("被告BJHXTDJZGCGS")
+
+
+def test_company_suffix_stripped_before_initials():
+    """取首字母前剥掉组织形式后缀，但「公司」「集团」二字保留参与。"""
+    from app.services import pinyin
+
+    assert pinyin.company_code("华南公司") == "HNGS"
+    assert pinyin.company_code("华南建筑工程有限公司") == "HNJZGCGS"
+    assert pinyin.company_code("华能集团有限公司") == "HNJT"
+    assert pinyin.company_code("华东集团") == "HDJT"
+    assert pinyin.person_code("张三") == "ZS"
+    assert pinyin.person_code("王小明") == "WXM"
+
+
+def test_same_initials_get_ab_suffix(parsed):
+    """首字母相同的不同主体必须靠 _A/_B 区分，否则会被误读成同一个。"""
+    res = redact.redact_text("华南公司诉华农公司，华能集团有限公司参与调解。", parsed.rules)
+    assert "HNGS_A" in res.text and "HNGS_B" in res.text
+    # 首字母不同的华能集团不应被加后缀
+    assert "HNJT" in res.text and "HNJT_" not in res.text
+    # 「诉」保留
+    assert "HNGS_A诉HNGS_B" in res.text
+
+
+def test_same_company_reuses_same_alias(parsed):
+    """同一公司在全文复用同一个化名，不会因为重复出现而另起编号。"""
+    res = redact.redact_text("华南公司起诉，华南公司败诉。", parsed.rules)
+    assert res.text.count("HNGS") == 2
+    items = [i for i in res.items if i.kind == "公司"]
+    assert len(items) == 1, "同一公司只应产生一条脱敏记录"
+
+
+def test_alias_record_does_not_store_raw_name(parsed):
+    """红线：人名/公司名的原文片段不得落进脱敏记录（只记化名）。"""
+    res = redact.redact_text("原告张三诉被告北京华夏腾达建筑工程有限公司。", parsed.rules)
+    for item in res.items:
+        if item.kind in ("人名", "公司"):
+            assert item.origin_snippet == item.placeholder, "化名型记录不应保留原文片段"
+            assert "张三" not in item.origin_snippet
+            assert "华夏腾达" not in item.origin_snippet
+
+
+def test_number_roles_not_mistaken_for_company(parsed):
+    """「被告公司」这类说法不应把公司名规则打偏，也不应误伤普通句子。"""
+    plain = "本合同自双方签字之日起生效。"
+    assert redact.redact_text(plain, parsed.rules).text == plain
+
+
+def test_adjacent_names_all_redacted(parsed):
+    """回归：相邻角色词之间的人名必须逐个命中。
+
+    早期版本里「原告张三原告李四」只会命中一个，且把「张三原告」当成姓名（ZSYG）。
+    """
+    res = redact.redact_text("原告张三原告李四", parsed.rules)
+    assert res.text == "原告ZS原告LS"
+
+
+def test_repeated_same_name_reuses_alias(parsed):
+    """同一人重复出现复用同一化名，且只产生一条记录。"""
+    res = redact.redact_text("原告张三原告张三原告张三", parsed.rules)
+    assert res.text.count("ZS") == 3
+    assert len([i for i in res.items if i.kind == "人名"]) == 1
+
+
+def test_role_word_not_swallowed_into_name(parsed):
+    """姓名里不能混进角色词：「原告王小红」应是 WXH 而不是别的。"""
+    res = redact.redact_text("原告王小红诉被告张三丰。", parsed.rules)
+    assert "原告WXH" in res.text
+    assert "被告ZSF" in res.text
 
 
 def test_empty_and_plain_text(parsed):

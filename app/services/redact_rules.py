@@ -25,11 +25,20 @@ FENCE_RE = re.compile(r"^(?P<fence>`{3,}|~{3,})\s*(?P<lang>[\w-]*)\s*$")
 INTRO_MARKER = "## 规则列表"
 MAX_RULES = 200
 
-# 规则标题必须写成「名称 | 类型 | 优先级」三段；不满足的二级标题（如「## 编辑说明」）
-# 视为普通说明段落，不报错也不跳过告警。
-RULE_HEADING_RE = re.compile(r"^##\s+[^|]+?\|[^|]+?\|[^|]+?$")
+# 规则标题必须写成「名称 | 类型 | 优先级」三段，可选第四段「化名方式」；
+# 不满足的二级标题（如「## 编辑说明」）视为普通说明段落，不报错也不跳过告警。
+RULE_HEADING_RE = re.compile(r"^##\s+[^|]+?\|[^|]+?\|[^|]+?(?:\|[^|]+?)?\s*$")
 # 语法示例所在的代码块语言标记，解析时整体忽略
 EXAMPLE_LANGS = {"", "text", "plain", "plaintext", "markdown", "md"}
+
+# 化名型规则类型：名称 → 拼音首字母（公司名去法定后缀、人名保留全名首字母）。
+# 值会写进规则标题的第四段：``## 公司名称 | 公司 | 25 | company``。
+ALIAS_COMPANY = "company"
+ALIAS_PERSON = "person"
+ALIAS_STYLES: dict[str, str] = {
+    ALIAS_COMPANY: "公司：去掉组织形式后缀后取拼音首字母（华南公司 → HNGS）",
+    ALIAS_PERSON: "人名：取全名拼音首字母（张三 → ZS）",
+}
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,9 @@ class RedactRule:
     priority: int = 100
     note: str = ""
     line: int = 0
+    # 化名型规则：命中的原文按「拼音首字母」生成化名（华南公司 → HNGS），
+    # 而不是 ``[类型#序号]`` 占位符。取值见 ALIAS_STYLES。
+    alias: str = ""
     compiled: re.Pattern[str] = field(default=None, repr=False, compare=False)  # type: ignore[assignment]
 
 
@@ -54,11 +66,11 @@ class RuleParseResult:
     errors: tuple[str, ...]
 
 
-def _parse_header(body: str) -> tuple[str, str, str]:
+def _parse_header(body: str) -> tuple[str, str, str, str]:
     parts = [p.strip() for p in body.split("|")]
-    while len(parts) < 3:
+    while len(parts) < 4:
         parts.append("")
-    return parts[0], parts[1], parts[2]
+    return parts[0], parts[1], parts[2], parts[3]
 
 
 def parse_rules(markdown: str) -> RuleParseResult:
@@ -91,7 +103,7 @@ def parse_rules(markdown: str) -> RuleParseResult:
             i += 1
             continue
 
-        name, kind, prio_txt = _parse_header(HEADING_RE.match(line).group("body"))
+        name, kind, prio_txt, alias_txt = _parse_header(HEADING_RE.match(line).group("body"))
         head_line = i + 1
         i += 1
 
@@ -150,6 +162,15 @@ def parse_rules(markdown: str) -> RuleParseResult:
             errors.append(f"第 {head_line} 行：规则「{name}」优先级 {prio_txt!r} 不是整数，跳过")
             continue
 
+        # 第四段是可选的「化名方式」；写错只降级为占位符规则并告警，不整条丢弃
+        alias = alias_txt.lower()
+        if alias and alias not in ALIAS_STYLES:
+            errors.append(
+                f"第 {head_line} 行：规则「{name}」的化名方式 {alias_txt!r} 不可识别"
+                f"（可选 {' / '.join(ALIAS_STYLES)}），已按普通占位符规则处理"
+            )
+            alias = ""
+
         try:
             compiled = re.compile(pattern)
         except re.error as exc:
@@ -172,6 +193,7 @@ def parse_rules(markdown: str) -> RuleParseResult:
                 kind=kind,
                 pattern=pattern,
                 priority=priority,
+                alias=alias,
                 note=" ".join(note_lines)[:300],
                 line=head_line,
                 compiled=compiled,

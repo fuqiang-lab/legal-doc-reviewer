@@ -107,7 +107,8 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
                 "task_count": len(tasks),
                 "tasks": payloads,
                 "notice": (
-                    "报告基于脱敏后文本生成；人名、公司名按设计未做脱敏替换。"
+                    "报告基于脱敏后文本生成；人名、公司名已按拼音首字母替换（张三 → ZS、华南公司 → HNGS，"
+                    "首字母相同追加 _A/_B 区分）。"
                     "附件为上传原件，含未脱敏的原始信息，请按保密要求保管。"
                 ),
             }

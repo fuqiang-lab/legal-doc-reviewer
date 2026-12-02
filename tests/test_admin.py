@@ -94,7 +94,7 @@ def test_admin_login_success_and_pages(client):
     assert "全局运行参数" in client.get("/admin").text
     assert "模型配置" in client.get("/admin/models").text
     assert "待核实" in client.get("/admin/prompts").text
-    assert "人名" in client.get("/admin/redaction").text
+    assert "拼音首字母" in client.get("/admin/redaction").text
 
 
 def test_admin_password_is_random_not_hardcoded(client):

@@ -79,7 +79,7 @@ def fake_llm(messages, *, model, temperature, max_tokens, timeout):
             "disputes": ["货款是否已付清"],
             "timeline": [{"date": "2023-03-01", "event": "签订买卖合同"}],
             "key_facts": ["合同约定 30 日内付清"],
-            "parties": [{"name": "张三", "role": "原告"}, {"name": "李四", "role": "被告"}],
+            "parties": [{"name": "ZS", "role": "原告"}, {"name": "LS", "role": "被告"}],
             "amounts": ["120000 元"],
             "missing_info": [],
         },
@@ -237,13 +237,20 @@ def main() -> int:  # noqa: PLR0915
     sample = f"原告张三，身份证 {ID_CARD}，电话 {PHONE}，卡号 6222 0212 3456 7890。"
     red = redact_mod.redact(sample)
     leaks = [s for s in (ID_CARD, PHONE, "6222021234567890") if s in red.text]
-    placeholders_ok = {i.placeholder for i in red.items} == set(
-        __import__("re").findall(r"\[[^\]]+#\d+\]", red.text)
-    )
+    # 占位符型（[类型#序号]）与化名型（拼音首字母 ZS / HNGS）分开核对：
+    # 两类都必须「文本里出现的」与「替换记录里的」一致，且原文绝不残留。
+    redacted = {i.placeholder for i in red.items}
+    bracket_in_text = set(__import__("re").findall(r"\[[^\]]+#\d+\]", red.text))
+    bracket_in_records = {p for p in redacted if p.startswith("[")}
+    alias_in_records = {p for p in redacted if not p.startswith("[")}
+    alias_ok = all(code in red.text for code in alias_in_records)
+    placeholders_ok = bracket_in_text == bracket_in_records and alias_ok
     record(
         "A3",
         not leaks and placeholders_ok and len(rules.rules) >= 8,
-        f"规则 {len(rules.rules)} 条；输出：{red.text[:80]}…；泄露 {len(leaks)} 处；占位符与记录一致={placeholders_ok}",
+        f"规则 {len(rules.rules)} 条；输出：{red.text[:80]}…；泄露 {len(leaks)} 处；"
+        f"占位符与记录一致={bracket_in_text == bracket_in_records}；"
+        f"化名({','.join(sorted(alias_in_records)) or '无'}) 已在文本中={alias_ok}",
     )
 
     # ---------------------------------------------------------------- A4 + A9
@@ -311,11 +318,13 @@ def main() -> int:  # noqa: PLR0915
 
     # ---------------------------------------------------------------- A3 请求体
     body = "\n".join(SENT)
-    leaked = [x for x in (ID_CARD, PHONE) if x in body]
+    # 人名与公司名也必须挡在请求体之外（「张三」出现在样本起诉状里）
+    leaked = [x for x in (ID_CARD, PHONE, "张三") if x in body]
     record(
         "A3(请求体)",
-        not leaked and "[身份证#1]" in body,
-        f"发送给模型的 {len(SENT)} 个请求体中敏感串命中 {len(leaked)} 个；含占位符={'[身份证#1]' in body}",
+        not leaked and "[身份证#1]" in body and "ZS" in body,
+        f"发送给模型的 {len(SENT)} 个请求体中敏感串/原文人名命中 {len(leaked)} 个；"
+        f"含占位符={'[身份证#1]' in body}；含人名化名 ZS={'ZS' in body}",
     )
 
     # ---------------------------------------------------------------- A5
