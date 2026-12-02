@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -190,6 +191,24 @@ def result_detail(request: Request, task_id: int):
         for line in build_warnings_block(attachments):
             warnings.append(line.lstrip("> ").strip())
 
+        # 脱敏副本是否真的可下载（会话关闭后不能再访问路径，先算好）
+        attach_views = []
+        for att in attachments:
+            masked_available = bool(att.masked_path and Path(att.masked_path).exists())
+            attach_views.append(
+                {
+                    "id": att.id,
+                    "filename": att.filename,
+                    "size": att.size,
+                    "page_count": att.page_count,
+                    "char_count": att.char_count,
+                    "extract_status": att.extract_status,
+                    "extract_error": att.extract_error,
+                    "masked_available": masked_available,
+                    "masked_error": att.masked_error,
+                }
+            )
+
         stage_views = []
         for stage in models.STAGES:
             report = reports.get(stage)
@@ -223,6 +242,7 @@ def result_detail(request: Request, task_id: int):
         active="results",
         task=task,
         attachments=attachments,
+        attach_views=attach_views,
         redactions=redactions,
         warnings=warnings,
         stage_views=stage_views,

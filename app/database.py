@@ -109,6 +109,18 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "ALTER TABLE llm_settings ADD COLUMN law_md_dir VARCHAR(600) NOT NULL DEFAULT ''",
         ),
     ),
+    # v4：双通道（本地模型读原文 / 云端模型读脱敏文本）+ 附件脱敏副本
+    (
+        4,
+        (
+            # 运行位置：local 可用原文分析，cloud 只能用脱敏文本。
+            # 历史模型一律按 cloud 处理（fail-safe），需要原文的由管理员在后台改一次。
+            "ALTER TABLE model_config ADD COLUMN runtime VARCHAR(20) NOT NULL DEFAULT 'cloud'",
+            # 脱敏副本路径与失败原因（供用户提交云端模型/在线 Agent）
+            "ALTER TABLE attachment ADD COLUMN masked_path VARCHAR(600)",
+            "ALTER TABLE attachment ADD COLUMN masked_error TEXT",
+        ),
+    ),
 )
 
 # v2 附带的数据搬移：把旧的单行 llm_settings 转成一条"默认模型"。

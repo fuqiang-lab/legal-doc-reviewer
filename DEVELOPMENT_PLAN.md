@@ -51,15 +51,28 @@
 | 4 | 局域网用户免登录提交；后台按任务记录、不区分用户 | 提交/结果页**无认证**；后台配置页**单口令 + Session** | `middleware/auth.py` |
 | 5 | 结果列表 + 详情 | `/results` 列表、`/results/{id}` 详情 | `routes/results.py` |
 
-### 2.1 脱敏必须在入库前（关键红线）
+### 2.1 两条数据通道（模型运行位置决定脱敏，关键红线）
 
 ```
-上传原文件 ──► 抽取文本 ──► 规则脱敏 ──► 入库(已脱敏文本) ──► 拼提示词 ──► LLM
-                  │
-                  └──► 原文件存盘（受 store_original 开关控制）
+原件 ──┬─► 抽取原文 ──► 本地模型分析（runtime=local）→ 三步报告（给用户看，含真实姓名）
+       ├─► 脱敏文本 ──► 云端模型分析（runtime=cloud）→ 三步报告（化名）
+       └─► 脱敏副本 ──► 用户提交给云端模型 / 在线 Agent 继续处理
 ```
 
-**为什么不能放在 LLM 之后**：原文一旦进入提示词，身份证号就已经发给了第三方 API，事后脱敏毫无意义。
+**背景变更（用户明确决定）**：三步分析改用**内网本地模型**，数据不出本机，因此**允许原文**；
+脱敏的目的从「防止分析时外传」转为「产出一份可以交给云端 Agent 的附件副本」。
+
+**规则**：
+
+- `ModelConfig.runtime`：`local` → 原文；`cloud` → 脱敏文本。**未标注/非法值一律按 `cloud`**
+  （fail-safe：拼错不会导致原文外传）。迁移时历史模型统一置为 `cloud`。
+- `ExtractedText` **永远只存脱敏文本**；原文只存在于 `run_pipeline` 的内存字典 `raw_texts`，
+  用完即弃、不落库——即便是本地模型通道。
+- 三步报告**不做二次脱敏**，结果页与导出原样展示。
+- **每个附件生成脱敏副本**（`Attachment.masked_path`，`data/attachments/{id}/masked/*.masked.*`），
+  实现在 `app/services/deidentify.py`：docx 逐段落/表格/页眉替换；PDF 抹除文字层；
+  `.doc` 走 LibreOffice；图片不做 OCR → 原样复制并在 `masked_error` 标注「需人工遮挡」。
+- 后台关闭脱敏开关时**不生成**脱敏副本（避免"名为脱敏、实为原文"），并留痕。
 
 脱敏规则（后台可增删）：
 
@@ -129,6 +142,7 @@ D:\Coding\legal-doc-reviewer\
 │   ├── services/
 │   │   ├── __init__.py
 │   │   ├── extract.py        # docx/pdf/doc/image → text（工具路径可注入）
+│   │   ├── deidentify.py     # 附件 → 脱敏副本（供云端 Agent，纯文件转换）
 │   │   ├── redact.py         # 脱敏（纯函数，无 IO）
 │   │   ├── budget.py         # token 预算与优先级截断
 │   │   ├── llm_client.py     # OpenAI 兼容调用（call_llm_fn 可注入）
@@ -175,13 +189,17 @@ Task            id, title, status(pending/running/done/failed),
                 client_ip, note
 Attachment      id, task_id, filename, stored_path, size, mime,
                 extract_status(ok/empty/failed/skipped),
-                extract_error, page_count, char_count
+                extract_error, page_count, char_count,
+                masked_path, masked_error        ← 脱敏副本（供云端）
 ExtractedText   id, attachment_id, text_masked   ← 只存脱敏后文本
 RedactionRecord id, task_id, kind, placeholder, origin_snippet(截断至20字)
 PromptTemplate  id, key(summarize/legal_basis/strategy, unique), title, content, enabled
 LLMSettings     单行(id=1): api_url, api_key_encrypted, model, model_type(text/multimodal),
                 context_window, max_tokens, temperature, max_workers, redact_enabled,
                 store_original, req_timeout
+ModelConfig     id, name, api_url, api_key_encrypted, model, model_type,
+                runtime(local/cloud ← 决定读原文还是脱敏文本), context_window,
+                max_tokens, temperature, req_timeout, is_active
 Report          id, task_id, stage, raw_json, markdown
 ```
 
@@ -204,6 +222,7 @@ Report          id, task_id, stage, raw_json, markdown
 | A7 | 后台可配 | 改提示词后新任务使用新提示词（断言请求体含新关键字） |
 | A8 | 导出 | ZIP 含 `tasks.json` + 报告 md + 附件原件，可正常解压 |
 | A9 | .doc 路径 | 装 LibreOffice 则 `ok`；未装则该附件 `failed` 且任务仍 `done`，详情页有提示 |
+| A10 | 附件脱敏副本 | 每个附件在 `data/attachments/{id}/masked/` 生成 `*.masked.*`；副本内无原始证件号/姓名；`/export/task/{id}/masked` 可打包下载；未能生成的附件在 `masked_error` 与 `脱敏说明.txt` 中列明 |
 
 **A5 / A7 / A9 全部使用可注入的假 LLM 与假转换器**，不消耗真实 token，可离线跑。
 

@@ -21,13 +21,20 @@
   API Key 一律加密存储，页面只显示掩码。
 </div>
 
+<div class="notice notice-warn">
+  <strong>运行位置决定脱敏策略（红线）。</strong>
+  「本地运行」的模型（内网自建，如本机 GPU）可以读<strong>原文</strong>，三步分析里直接给出真实姓名、证件号；
+  「云端运行」的模型走第三方公网，<strong>只能</strong>读脱敏文本（张三 → ZS、身份证 → [身份证#1]）。
+  默认按云端处理——没标注就不会外传原文。
+</div>
+
 <div class="card">
   <h2>已配置的模型（{{ models|length }}）</h2>
   {% if models %}
   <table class="table">
     <thead>
       <tr>
-        <th>状态</th><th>名称</th><th>模型</th><th>类型</th>
+        <th>状态</th><th>名称</th><th>模型</th><th>类型</th><th>运行位置</th>
         <th>上下文</th><th>max_tokens</th><th>超时</th><th>API Key</th><th>操作</th>
       </tr>
     </thead>
@@ -44,6 +51,13 @@
         <td><strong>{{ m.name }}</strong></td>
         <td class="mono small">{{ m.model or '—' }}<br><span class="muted">{{ m.api_url or '—' }}</span></td>
         <td class="small">{{ '多模态' if m.model_type == 'multimodal' else '纯文本' }}</td>
+        <td class="small">
+          {% if m.runtime == 'local' %}
+            <span class="badge badge-done">本地</span>
+          {% else %}
+            <span class="badge badge-pending">云端</span>
+          {% endif %}
+        </td>
         <td class="mono">{{ m.context_window }}</td>
         <td class="mono">{{ m.max_tokens }}</td>
         <td class="mono">{{ m.req_timeout }}s</td>
@@ -117,6 +131,17 @@
           {% for value, label in model_types %}
           <option value="{{ value }}"
             {% if editing and editing.model_type == value %}selected{% elif not editing and value == 'text' %}selected{% endif %}>
+            {{ label }}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field">
+        <span>运行位置（决定送进模型的是原文还是脱敏文本）</span>
+        <select name="runtime">
+          {% for value, label in runtimes %}
+          <option value="{{ value }}"
+            {% if editing and (editing.runtime or 'cloud') == value %}selected{% elif not editing and value == 'cloud' %}selected{% endif %}>
             {{ label }}
           </option>
           {% endfor %}

@@ -48,6 +48,14 @@ STAGES = (STAGE_SUMMARIZE, STAGE_LEGAL_BASIS, STAGE_STRATEGY)
 MODEL_TYPE_TEXT = "text"
 MODEL_TYPE_MULTIMODAL = "multimodal"
 
+# 模型运行位置：决定送进模型的是原文还是脱敏文本（见 AGENTS.md 第 3 条）。
+# * local：模型跑在局域网内（如本机/内网 GPU），可以使用**原文**分析；
+# * cloud：模型在第三方公网（如线上 API），**只能**使用脱敏文本。
+# 默认取 cloud（fail-safe）：没标注的一律按"会外传"处理，宁可多脱敏一次。
+MODEL_RUNTIME_LOCAL = "local"
+MODEL_RUNTIME_CLOUD = "cloud"
+MODEL_RUNTIME_TYPES = (MODEL_RUNTIME_LOCAL, MODEL_RUNTIME_CLOUD)
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -113,6 +121,10 @@ class Attachment(Base):
     extract_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     page_count: Mapped[int] = mapped_column(Integer, default=0)
     char_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 脱敏副本（供用户提交给云端模型/在线 Agent 使用）。原文仍在 stored_path。
+    # 生成失败时写 masked_error 留痕，不静默丢弃（AGENTS.md 第 4 条）。
+    masked_path: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    masked_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     task: Mapped[Task] = relationship(back_populates="attachments")
     extracted: Mapped["ExtractedText | None"] = relationship(
@@ -202,6 +214,10 @@ class ModelConfig(Base):
     api_key_encrypted: Mapped[str] = mapped_column(Text, default="")
     model: Mapped[str] = mapped_column(String(120), default="")
     model_type: Mapped[str] = mapped_column(String(20), default=MODEL_TYPE_TEXT)
+    # 运行位置：local 可用原文分析，cloud 只能用脱敏文本（默认 cloud，见模块顶部常量）
+    runtime: Mapped[str] = mapped_column(
+        String(20), default=MODEL_RUNTIME_CLOUD, server_default=MODEL_RUNTIME_CLOUD, nullable=False
+    )
     context_window: Mapped[int] = mapped_column(Integer, default=32768)
     max_tokens: Mapped[int] = mapped_column(Integer, default=2048)
     temperature: Mapped[float] = mapped_column(Float, default=0.2)

@@ -14,6 +14,7 @@
   </form>
   {% endif %}
   <a class="ghost" href="/export/task/{{ task.id }}">导出本任务（ZIP）</a>
+  <a class="ghost" href="/export/task/{{ task.id }}/masked">脱敏附件（ZIP）</a>
 </div>
 {% endblock %}
 
@@ -85,12 +86,21 @@
 
 <div class="card">
   <h2>附件（{{ attachments|length }}）</h2>
+  <p class="muted small">
+    每个附件都生成了<strong>脱敏副本</strong>（文件名带 <code>.masked</code>），用于提交给云端模型或在线 Agent 继续处理；
+    「下载原件」是上传时的原始文件，只能在本地使用。
+  </p>
+  <div class="btn-row">
+    <a class="primary" href="/export/task/{{ task.id }}/masked">下载全部脱敏附件（ZIP）</a>
+  </div>
   <table class="table table-compact">
     <thead>
-      <tr><th>文件名</th><th>大小</th><th>页数</th><th>字符数</th><th>状态</th><th>说明</th></tr>
+      <tr>
+        <th>文件名</th><th>大小</th><th>页数</th><th>字符数</th><th>状态</th><th>说明</th><th>脱敏副本</th>
+      </tr>
     </thead>
     <tbody>
-    {% for att in attachments %}
+    {% for att in attach_views %}
       <tr>
         <td>{{ att.filename }}</td>
         <td class="small">{{ att.size | human_size }}</td>
@@ -99,6 +109,14 @@
         <td><span class="badge badge-{{ att.extract_status }}">{{ extract_text[att.extract_status] }}</span></td>
         <td class="small {% if att.extract_status in ('failed', 'skipped', 'empty') %}text-danger{% endif %}">
           {{ att.extract_error or '' }}
+        </td>
+        <td class="small">
+          {% if att.masked_available %}
+            <a href="/export/task/{{ task.id }}/masked/{{ att.id }}">下载脱敏件</a>
+          {% else %}
+            <span class="text-danger" title="{{ att.masked_error or '未生成' }}">不可用</span>
+            {% if att.masked_error %}<br><span class="muted">{{ att.masked_error }}</span>{% endif %}
+          {% endif %}
         </td>
       </tr>
     {% endfor %}

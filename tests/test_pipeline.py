@@ -597,3 +597,138 @@ def test_missing_law_library_marks_all_unverified(env, tmp_path, monkeypatch):
     legal = next(s for s in result.stages if s.stage == "legal_basis")
     assert "已核验" not in legal.markdown
     assert "法规库未建立" in "\n".join(result.notes)
+
+
+# --------------------------------------------------------------------------- #
+# 两条通道：本地模型读原文 / 云端模型读脱敏文本
+# --------------------------------------------------------------------------- #
+def _set_runtime(runtime: str) -> None:
+    session = database.get_session()
+    row = session.query(models.ModelConfig).filter_by(is_active=True).one()
+    row.runtime = runtime
+    session.commit()
+    session.close()
+
+
+def test_cloud_model_never_receives_raw_text(env):
+    """云端模型（默认）绝不能收到原文——红线 3 的第一半。"""
+    _set_runtime(models.MODEL_RUNTIME_CLOUD)
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}，电话 {PHONE}。")
+    tid = create_task([("起诉状.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+
+    result = pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    assert result.ok, result.error
+    for secret in (ID_CARD, PHONE, "张三"):
+        assert secret not in fake.full_text, f"云端模型请求体泄露了 {secret}"
+    assert any("脱敏文本" in n for n in result.notes)
+
+
+def test_local_model_receives_raw_text(env):
+    """本地模型（内网）允许原文：三步报告直接给用户看真实姓名与证件号。"""
+    _set_runtime(models.MODEL_RUNTIME_LOCAL)
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}，电话 {PHONE}。")
+    tid = create_task([("起诉状.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+
+    result = pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    assert result.ok, result.error
+    assert "张三" in fake.full_text, "本地模型应收到原文"
+    assert ID_CARD in fake.full_text
+    assert any("原文" in n for n in result.notes)
+
+
+def test_raw_text_is_never_persisted_even_for_local_model(env):
+    """即便走本地原文通道，入库的仍只有脱敏文本（红线 2：原文用完即弃）。"""
+    _set_runtime(models.MODEL_RUNTIME_LOCAL)
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}。")
+    tid = create_task([("起诉状.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+    pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    session = database.get_session()
+    rows = session.scalars(select_all(models.ExtractedText)).all()
+    assert rows, "脱敏文本应入库"
+    for row in rows:
+        assert ID_CARD not in row.text_masked
+        assert "张三" not in row.text_masked
+    session.close()
+
+
+def test_unknown_runtime_defaults_to_cloud(env):
+    """没标注运行位置的模型按云端处理（fail-safe），宁可多脱敏。"""
+    _set_runtime("")
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}。")
+    tid = create_task([("起诉状.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+    pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    assert "张三" not in fake.full_text
+    assert ID_CARD not in fake.full_text
+
+
+def test_masked_copy_is_generated_for_each_attachment(env):
+    """附件脱敏副本必须真的产出，且副本里没有原文。"""
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}，电话 {PHONE}。")
+    tid = create_task([("起诉状.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+    pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    session = database.get_session()
+    att = session.scalars(select_all(models.Attachment)).one()
+    masked_path = att.masked_path
+    session.close()
+
+    assert masked_path, f"应生成脱敏副本，失败原因："
+    target = Path(masked_path)
+    assert target.exists()
+    assert target.name == "起诉状.masked.docx"
+
+    import docx
+
+    text = "\n".join(p.text for p in docx.Document(str(target)).paragraphs)
+    assert ID_CARD not in text
+    assert "张三" not in text
+    assert "[身份证#1]" in text
+
+
+def test_masked_copy_failure_is_recorded(env):
+    """脱敏副本生成失败必须留痕，不能静默跳过（红线 4）。"""
+    corrupt = env / "坏文件.docx"
+    corrupt.write_bytes(b"not a docx")
+    tid = create_task([("坏文件.docx", corrupt)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+
+    pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    session = database.get_session()
+    att = session.scalars(select_all(models.Attachment)).one()
+    masked_error = att.masked_error
+    session.close()
+    assert masked_error, "解析失败的附件也要写清为什么没有脱敏副本"
+
+
+def test_redaction_disabled_produces_no_fake_masked_copy(env):
+    """关闭脱敏开关时不得产出"名为脱敏、实为原文"的副本——那种文件送去云端更危险。"""
+    doc = make_docx(env / "起诉状.docx", f"原告张三，身份证 {ID_CARD}。")
+    tid = create_task([("起诉状.docx", doc)])
+
+    session = database.get_session()
+    cfg = session.get(models.LLMSettings, 1)
+    cfg.redact_enabled = False
+    session.commit()
+    session.close()
+
+    fake = FakeLLM(DEFAULT_RESPONSES)
+    result = pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    session = database.get_session()
+    att = session.scalars(select_all(models.Attachment)).one()
+    masked_path, masked_error = att.masked_path, att.masked_error
+    session.close()
+
+    assert masked_path is None, "开关关闭时不应产出脱敏副本"
+    assert masked_error and "关闭脱敏开关" in masked_error
+    assert any("请勿把原件提交给云端" in n for n in result.notes)

@@ -107,23 +107,27 @@ def test_admin_password_is_random_not_hardcoded(client):
 # --------------------------------------------------------------------------- #
 # 多模型配置（需求 1）
 # --------------------------------------------------------------------------- #
-def _create_model(client, *, name, model, api_key="", model_type="text", set_active=False):
-    """通过后台表单新增模型，返回新模型 id。"""
+def _create_model(client, *, name, model, api_key="", model_type="text", set_active=False,
+                  runtime=None):
+    """通过后台表单新增模型，返回新模型 id。``runtime=None`` 表示**不提交**该字段。"""
     token = csrf(client)
+    data = {
+        "csrf_token": token,
+        "name": name,
+        "api_url": "http://10.0.0.9:8000/v1",
+        "api_key": api_key,
+        "model": model,
+        "model_type": model_type,
+        "context_window": "64000",
+        "max_tokens": "4096",
+        "temperature": "0.3",
+        "req_timeout": "120",
+    }
+    if runtime is not None:
+        data["runtime"] = runtime
     resp = client.post(
         "/admin/models/create",
-        data={
-            "csrf_token": token,
-            "name": name,
-            "api_url": "http://10.0.0.9:8000/v1",
-            "api_key": api_key,
-            "model": model,
-            "model_type": model_type,
-            "context_window": "64000",
-            "max_tokens": "4096",
-            "temperature": "0.3",
-            "req_timeout": "120",
-        },
+        data=data,
         follow_redirects=False,
     )
     assert resp.status_code == 303, resp.text
@@ -166,6 +170,106 @@ def test_create_model_encrypts_key_and_first_becomes_active(client):
 
     page = client.get("/admin/models").text
     assert "sk-live-secret-0001" not in page, "页面不得回显明文 Key"
+
+
+# --------------------------------------------------------------------------- #
+# 运行位置（本地 / 云端）：决定送进模型的是原文还是脱敏文本
+# --------------------------------------------------------------------------- #
+def test_new_model_defaults_to_cloud_when_field_absent(client):
+    """表单没提交 runtime 时必须落到 cloud（fail-safe），否则原文会外传给云端。"""
+    login(client)
+    mid = _create_model(client, name="没填运行位置", model="m-x")
+
+    session = database.get_session()
+    try:
+        row = session.get(models.ModelConfig, mid)
+        assert (row.runtime or models.MODEL_RUNTIME_CLOUD) == models.MODEL_RUNTIME_CLOUD
+    finally:
+        session.close()
+
+
+def test_create_model_with_local_runtime(client):
+    login(client)
+    mid = _create_model(client, name="内网模型", model="m-local", runtime="local")
+
+    session = database.get_session()
+    try:
+        assert session.get(models.ModelConfig, mid).runtime == models.MODEL_RUNTIME_LOCAL
+    finally:
+        session.close()
+
+
+def test_illegal_runtime_falls_back_to_cloud(client):
+    """写成 'remote'/'aws' 之类的值一律按云端处理，不允许"拼错就外传原文"。"""
+    login(client)
+    mid = _create_model(client, name="拼错的", model="m-bad", runtime="something-else")
+    session = database.get_session()
+    try:
+        assert session.get(models.ModelConfig, mid).runtime == models.MODEL_RUNTIME_CLOUD
+    finally:
+        session.close()
+
+
+def test_update_model_changes_runtime(client):
+    login(client)
+    mid = _create_model(client, name="待切换", model="m-switch", runtime="cloud")
+
+    session = database.get_session()
+    try:
+        row = session.get(models.ModelConfig, mid)
+        row.is_active = False  # 非激活模型更容易在列表里找到，此处直接走 update 接口
+        session.commit()
+    finally:
+        session.close()
+
+    token = csrf(client)
+    client.post(
+        f"/admin/models/{mid}/update",
+        data={
+            "csrf_token": token,
+            "name": "待切换",
+            "api_url": "http://10.0.0.9:8000/v1",
+            "model": "m-switch",
+            "model_type": "text",
+            "runtime": "local",
+            "context_window": "64000",
+            "max_tokens": "4096",
+            "temperature": "0.3",
+            "req_timeout": "120",
+        },
+        follow_redirects=False,
+    )
+    session = database.get_session()
+    try:
+        assert session.get(models.ModelConfig, mid).runtime == models.MODEL_RUNTIME_LOCAL
+    finally:
+        session.close()
+
+
+def test_create_model_tolerates_missing_runtime_attribute(client):
+    """回归：脚本/旧调用方传进来的表单对象可能没有 runtime 字段，不能因此崩掉。"""
+    from app.services import model_store
+
+    form = type(
+        "F",
+        (),
+        {
+            "name": "旧调用方",
+            "api_url": "http://x/v1",
+            "model": "m",
+            "model_type": models.MODEL_TYPE_TEXT,
+            "context_window": 8000,
+            "max_tokens": 1024,
+            "temperature": 0.2,
+            "req_timeout": 60,
+        },
+    )()
+    session = database.get_session()
+    try:
+        row = model_store.create_model(session, form)
+        assert row.runtime == models.MODEL_RUNTIME_CLOUD
+    finally:
+        session.close()
 
 
 def test_only_one_model_active_at_a_time(client):

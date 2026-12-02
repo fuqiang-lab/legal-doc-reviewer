@@ -190,6 +190,8 @@ def main() -> int:  # noqa: PLR0915
     session.commit()
 
     # 模型的接口参数已迁到 model_config（支持多模型 + 激活切换）
+    # 双通道：标注为「本地运行」的模型读原文；本演示要验证"原文不进云端请求体"，
+    # 所以这里显式用 **cloud**（默认值），A3(请求体) 的断言才有意义。
     if not session.query(models.ModelConfig).count():
         form = type(
             "F",
@@ -203,6 +205,7 @@ def main() -> int:  # noqa: PLR0915
                 "max_tokens": 2048,
                 "temperature": 0.2,
                 "req_timeout": 60,
+                "runtime": models.MODEL_RUNTIME_CLOUD,
             },
         )()
         create_model(session, form)
@@ -407,6 +410,33 @@ def main() -> int:  # noqa: PLR0915
 
     # ---------------------------------------------------------------- A8
     section("A8 导出 ZIP")
+
+    # A10：附件脱敏副本（供云端 Agent 使用）
+    from app.routes.export import build_masked_zip
+    from app.services import deidentify
+
+    s = database.get_session()
+    atts = s.query(models.Attachment).filter_by(task_id=tid).all()
+    copy_info = {a.filename: (a.masked_path, a.masked_error) for a in atts}
+    s.close()
+
+    docx_path = copy_info.get("起诉状.docx", (None, None))[0]
+    masked_text_ok = False
+    if docx_path and Path(docx_path).exists():
+        import docx as _docx
+
+        body = "\n".join(p.text for p in _docx.Document(docx_path).paragraphs)
+        masked_text_ok = ID_CARD not in body and PHONE not in body and "张三" not in body
+    masked_zip, missing = build_masked_zip(tid)
+    zip_has_masked = bool(masked_zip) and b"masked/" in masked_zip
+    record(
+        "A10",
+        bool(docx_path) and masked_text_ok and zip_has_masked,
+        f"脱敏副本={Path(docx_path).name if docx_path else '无'}，"
+        f"副本内无原文={masked_text_ok}，脱敏 ZIP 可打包={zip_has_masked}，"
+        f"未生成副本 {len(missing)} 个",
+    )
+
     from app.routes.export import build_task_zip
 
     zip_bytes = build_task_zip(None)
@@ -440,7 +470,7 @@ def main() -> int:  # noqa: PLR0915
 
     # ---------------------------------------------------------------- 汇总
     section("汇总")
-    order = ["A1", "A2", "A3", "A3(请求体)", "A4", "A5", "A6", "A7", "A8", "A9"]
+    order = ["A1", "A2", "A3", "A3(请求体)", "A4", "A5", "A6", "A7", "A8", "A9", "A10"]
     passed = 0
     for key in order:
         if key not in RESULTS:

@@ -484,3 +484,159 @@ def test_combined_docx_filename_is_safe(client):
     assert "attachment" in disposition
     for ch in '\\/:*?"':
         assert ch not in disposition.split("''")[-1], f"文件名含非法字符 {ch}"
+
+
+# --------------------------------------------------------------------------- #
+# 脱敏附件：下载单件 / 打包 ZIP
+# --------------------------------------------------------------------------- #
+def _task_with_masked_copy(tmp_path: Path) -> tuple[int, int]:
+    """造一个带脱敏副本的任务，返回 (task_id, attachment_id)。"""
+    from app.services import deidentify
+
+    src = tmp_path / "起诉状.docx"
+    import docx
+
+    document = docx.Document()
+    document.add_paragraph("原告：张三，电话 13812345678。")
+    document.save(str(src))
+
+    out = deidentify.make_masked_copy(src, tmp_path / "masked", "起诉状.docx")
+    assert out.ok, out.error
+
+    tid = make_task(models.TASK_DONE, title="脱敏件测试")
+    session = database.get_session()
+    att = models.Attachment(
+        task_id=tid,
+        filename="起诉状.docx",
+        stored_path=str(src),
+        size=src.stat().st_size,
+        masked_path=str(out.path),
+    )
+    session.add(att)
+    session.commit()
+    att_id = att.id
+    session.close()
+    return tid, att_id
+
+
+def test_detail_page_offers_masked_attachment_download(client, tmp_path):
+    tid, att_id = _task_with_masked_copy(tmp_path)
+    html = client.get(f"/results/{tid}").text
+    assert f"/export/task/{tid}/masked/{att_id}" in html
+    assert "下载脱敏件" in html
+    assert f"/export/task/{tid}/masked" in html, "应有打包下载入口"
+
+
+def test_download_single_masked_attachment(client, tmp_path):
+    tid, att_id = _task_with_masked_copy(tmp_path)
+    resp = client.get(f"/export/task/{tid}/masked/{att_id}")
+    assert resp.status_code == 200
+    assert resp.content[:2] == b"PK", "docx 是 ZIP 容器"
+
+    import io
+
+    import docx
+
+    text = "\n".join(p.text for p in docx.Document(io.BytesIO(resp.content)).paragraphs)
+    assert "13812345678" not in text
+    assert "张三" not in text, "下载到的必须是脱敏件而非原件"
+
+
+def test_masked_attachment_404_when_missing(client, tmp_path):
+    tid, att_id = _task_with_masked_copy(tmp_path)
+    # 客户端的“附件不存在”分支：换个不存在的 attachment id
+    assert client.get(f"/export/task/{tid}/masked/999999").status_code == 404
+
+
+def test_masked_zip_contains_only_masked_files(client, tmp_path):
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    resp = client.get(f"/export/task/{tid}/masked")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+
+    import io
+    import zipfile
+
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = zf.namelist()
+    assert any(n.startswith("masked/") and n.endswith(".masked.docx") for n in names)
+    assert "脱敏说明.txt" in names
+    assert not any(n.startswith("attachments/") for n in names), "不得混入原件"
+    notice = zf.read("脱敏说明.txt").decode("utf-8")
+    assert "脱敏" in notice
+    assert "图片无法自动脱敏" in notice
+
+
+def test_masked_zip_404_when_no_masked_copy(client):
+    tid = make_task(models.TASK_DONE, title="没有脱敏件")
+    resp = client.get(f"/export/task/{tid}/masked")
+    assert resp.status_code == 404
+
+
+def test_masked_zip_404_for_unknown_task(client):
+    assert client.get("/export/task/999999/masked").status_code == 404
+
+
+def test_masked_zip_rejects_path_traversal_in_filename(client, tmp_path):
+    """上传文件名不可信：ZIP 条目只能是平铺文件名，不能带 ../ 逃逸目录。"""
+    from app.services import deidentify
+
+    src = tmp_path / "evil.docx"
+    import docx
+
+    document = docx.Document()
+    document.add_paragraph("正文")
+    document.save(str(src))
+    out = deidentify.make_masked_copy(src, tmp_path / "masked", "evil.docx")
+    assert out.ok, out.error
+
+    tid = make_task(models.TASK_DONE, title="路径穿越")
+    session = database.get_session()
+    session.add(
+        models.Attachment(
+            task_id=tid,
+            filename="../../evil.docx",
+            stored_path=str(src),
+            size=src.stat().st_size,
+            masked_path=str(out.path),
+        )
+    )
+    session.commit()
+    session.close()
+
+    import io
+    import zipfile
+
+    resp = client.get(f"/export/task/{tid}/masked")
+    assert resp.status_code == 200
+    names = zipfile.ZipFile(io.BytesIO(resp.content)).namelist()
+    for name in names:
+        assert ".." not in name, f"ZIP 条目不得含 ..：{name}"
+        assert not name.startswith("/"), f"ZIP 条目不得是绝对路径：{name}"
+    assert any(n.startswith("masked/") for n in names)
+
+
+def test_masked_zip_lists_attachments_without_copy(client, tmp_path):
+    """缺脱敏件的附件要在说明文件里列出原因，不能静默省略。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    session = database.get_session()
+    session.add(
+        models.Attachment(
+            task_id=tid,
+            filename="坏文件.docx",
+            stored_path=str(tmp_path / "坏文件.docx"),
+            size=1,
+            masked_error="docx 打开失败",
+        )
+    )
+    session.commit()
+    session.close()
+
+    import io
+    import zipfile
+
+    resp = client.get(f"/export/task/{tid}/masked")
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    notice = zf.read("脱敏说明.txt").decode("utf-8")
+    assert "坏文件.docx" in notice
+    assert "docx 打开失败" in notice

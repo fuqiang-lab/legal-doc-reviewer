@@ -255,6 +255,7 @@ def models_page(request: Request, edit: int = 0):
                     "api_url": row.api_url,
                     "model": row.model,
                     "model_type": row.model_type,
+                    "runtime": row.runtime or models.MODEL_RUNTIME_CLOUD,
                     "context_window": row.context_window,
                     "max_tokens": row.max_tokens,
                     "temperature": row.temperature,
@@ -278,6 +279,10 @@ def models_page(request: Request, edit: int = 0):
             (models.MODEL_TYPE_TEXT, "纯文本（无法读图片）"),
             (models.MODEL_TYPE_MULTIMODAL, "多模态（可读图片/扫描件）"),
         ),
+        runtimes=(
+            (models.MODEL_RUNTIME_LOCAL, "本地运行（内网，可用原文分析）"),
+            (models.MODEL_RUNTIME_CLOUD, "云端运行（第三方，只能读脱敏文本）"),
+        ),
     )
 
 
@@ -298,6 +303,7 @@ def _model_form_from(request_form) -> model_store.ModelForm:
         max_tokens=num("max_tokens", 2048),
         temperature=num("temperature", 0.2),
         req_timeout=num("req_timeout", 180),
+        runtime=str(request_form.get("runtime", "") or models.MODEL_RUNTIME_CLOUD),
     )
 
 

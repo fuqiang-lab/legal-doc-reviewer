@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app import models, settings
 from app.database import get_session
 from app.routes import web
+from app.services import deidentify
 
 router = APIRouter(prefix="/export")
 
@@ -185,6 +186,124 @@ def export_combined_markdown(task_id: int) -> Response:
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{_url_quote(filename)}"},
     )
+
+
+@router.get("/task/{task_id}/masked")
+def export_task_masked_zip(task_id: int) -> Response:
+    """只导出**脱敏附件**的 ZIP，供用户提交给云端模型 / 在线 Agent。
+
+    与 `/export/task/{id}` 的区别：**不含原件、不含报告**。
+    """
+    data, missing = build_masked_zip(task_id)
+    if data is None:
+        return Response("任务不存在", status_code=404, media_type="text/plain; charset=utf-8")
+    if not data:
+        hint = "；".join(missing) if missing else "该任务没有可用的脱敏副本"
+        return Response(hint, status_code=404, media_type="text/plain; charset=utf-8")
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    headers = {
+        "Content-Disposition": f'attachment; filename="task-{task_id}-masked-{stamp}.zip"',
+        "Content-Length": str(len(data)),
+    }
+    return StreamingResponse(io.BytesIO(data), media_type="application/zip", headers=headers)
+
+
+@router.get("/task/{task_id}/masked/{attachment_id}")
+def download_masked_attachment(task_id: int, attachment_id: int) -> Response:
+    """下载单个附件的脱敏副本（结果页「下载脱敏件」按钮）。"""
+    session = get_session()
+    try:
+        att = session.get(models.Attachment, attachment_id)
+        if att is None or att.task_id != task_id:
+            return Response("附件不存在", status_code=404, media_type="text/plain; charset=utf-8")
+        stored = att.masked_path
+        filename = deidentify.masked_name(att.filename)
+        masked_error = att.masked_error
+    finally:
+        session.close()
+
+    if not stored or not Path(stored).exists():
+        return Response(
+            f"该附件的脱敏副本不可用：{masked_error or '未生成'}",
+            status_code=404,
+            media_type="text/plain; charset=utf-8",
+        )
+
+    data = Path(stored).read_bytes()
+    media = deidentify.masked_media_type(Path(stored))
+    return Response(
+        data,
+        media_type=media,
+        headers={
+            # 文件名来自用户上传，可能含引号/换行 → 一律走 RFC 5987 编码，不回显原文
+            "Content-Disposition": f"attachment; filename*=UTF-8''{_url_quote(filename)}"
+        },
+    )
+
+
+def _safe_zip_name(filename: str) -> str:
+    """ZIP 条目名净化：只取文件名部分，防止 ``../../x`` 之类的路径穿越。"""
+    return Path(deidentify.masked_name(filename)).name or "附件"
+
+
+def build_masked_zip(task_id: int) -> tuple[bytes | None, list[str]]:
+    """打包某任务的脱敏附件。返回 ``(zip 字节, 缺失说明列表)``；任务不存在返回 ``(None, [])``。
+
+    ZIP 里带一份说明文件：告诉使用者这份材料是脱敏后的、以及哪些附件没能生成脱敏件。
+    """
+    session = get_session()
+    try:
+        task = session.get(
+            models.Task, task_id, options=[selectinload(models.Task.attachments)]
+        )
+        if task is None:
+            return None, []
+        rows = [
+            {
+                "filename": a.filename,
+                "masked_path": a.masked_path,
+                "masked_error": a.masked_error,
+                "extract_status": a.extract_status,
+            }
+            for a in task.attachments
+        ]
+        title = task.title
+    finally:
+        session.close()
+
+    buffer = io.BytesIO()
+    missing: list[str] = []
+    written = 0
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for row in rows:
+            path = Path(row["masked_path"]) if row["masked_path"] else None
+            if path is None or not path.exists():
+                missing.append(f"{row['filename']}：{row['masked_error'] or '未生成脱敏副本'}")
+                continue
+            try:
+                zf.write(path, f"masked/{_safe_zip_name(row['filename'])}")
+                written += 1
+            except OSError as exc:
+                missing.append(f"{row['filename']}：读取失败（{exc}）")
+
+        notice = [
+            f"任务 #{task_id}　{title}",
+            "",
+            "本次导出的是**脱敏后的附件副本**，用于提交给云端模型 / 在线 Agent 继续处理。",
+            "脱敏口径：身份证、手机号、银行卡等替换为 [类型#序号] 占位符；",
+            "人名、公司名替换为拼音首字母化名（张三 → ZS、华南公司 → HNGS，首字母相同加 _A/_B）。",
+            "注意：化名只保留首字母，脱敏件**仍属敏感信息**，请勿公开发布；图片无法自动脱敏。",
+        ]
+        if missing:
+            notice.append("")
+            notice.append("以下附件未包含在本次导出中：")
+            notice.extend(f"- {m}" for m in missing)
+        zf.writestr("脱敏说明.txt", "\n".join(notice))
+
+    if not written:
+        return b"", missing
+    return buffer.getvalue(), missing
 
 
 @router.get("/task/{task_id}/{stage}.md")

@@ -27,6 +27,8 @@ class ModelForm:
     max_tokens: int
     temperature: float
     req_timeout: int
+    # 运行位置：local 可用原文分析，cloud 只能用脱敏文本。默认 cloud（fail-safe）。
+    runtime: str = models.MODEL_RUNTIME_CLOUD
 
 
 def clamp_form(
@@ -39,12 +41,15 @@ def clamp_form(
     max_tokens: int,
     temperature: float,
     req_timeout: int,
+    runtime: str = models.MODEL_RUNTIME_CLOUD,
 ) -> ModelForm:
     """把表单值收敛到安全范围，非法值退回默认而不是报错中断。"""
     mtype = model_type if model_type in (
         models.MODEL_TYPE_TEXT,
         models.MODEL_TYPE_MULTIMODAL,
     ) else models.MODEL_TYPE_TEXT
+    # 只认 local；其余一律按 cloud 处理——写错了也不会让原文外泄给第三方
+    rt = models.MODEL_RUNTIME_LOCAL if str(runtime).strip().lower() == models.MODEL_RUNTIME_LOCAL else models.MODEL_RUNTIME_CLOUD
     return ModelForm(
         name=(name or "").strip()[:120] or "未命名模型",
         api_url=(api_url or "").strip()[:500],
@@ -54,7 +59,13 @@ def clamp_form(
         max_tokens=max(128, min(int(max_tokens or 2048), 200_000)),
         temperature=max(0.0, min(float(temperature or 0.0), 2.0)),
         req_timeout=max(10, min(int(req_timeout or 180), 1800)),
+        runtime=rt,
     )
+
+
+def is_local(row: models.ModelConfig | None) -> bool:
+    """该模型是否按「本地运行」处理（可读原文）。未配置/未知一律按云端。"""
+    return bool(row is not None and (row.runtime or "") == models.MODEL_RUNTIME_LOCAL)
 
 
 def list_models(session) -> list[models.ModelConfig]:
@@ -120,6 +131,12 @@ def activate_model(session, model_id: int) -> bool:
     return True
 
 
+def form_runtime(form) -> str:
+    """从表单对象安全读取运行位置；缺字段/非法值一律按 cloud（fail-safe）。"""
+    raw = str(getattr(form, "runtime", "") or "").strip().lower()
+    return models.MODEL_RUNTIME_LOCAL if raw == models.MODEL_RUNTIME_LOCAL else models.MODEL_RUNTIME_CLOUD
+
+
 def create_model(session, form: ModelForm, api_key_encrypted: str = "") -> models.ModelConfig:
     """新增模型。若库里还没有任何激活模型，新建的这条自动激活。"""
     row = models.ModelConfig(
@@ -132,6 +149,7 @@ def create_model(session, form: ModelForm, api_key_encrypted: str = "") -> model
         max_tokens=form.max_tokens,
         temperature=form.temperature,
         req_timeout=form.req_timeout,
+        runtime=form_runtime(form),
         is_active=get_active(session) is None,
     )
     session.add(row)
@@ -154,6 +172,7 @@ def update_model(
     row.max_tokens = form.max_tokens
     row.temperature = form.temperature
     row.req_timeout = form.req_timeout
+    row.runtime = form_runtime(form)
     if api_key_encrypted is not None:
         row.api_key_encrypted = api_key_encrypted
     session.commit()

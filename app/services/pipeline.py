@@ -1,13 +1,19 @@
 """三阶段分析流水线。
 
-顺序（方案 2.1、2.3）：
+两条数据通道（见 DEVELOPMENT_PLAN 2.1）：
 
-    原文件 → 抽取文本 → **脱敏** → 入库(仅脱敏文本) → 拼提示词 → LLM × 3 阶段 → 报告
+    原件 ──┬─► 抽取原文 ──► 本地模型分析（local）→ 三步报告（给用户看，含真实姓名）
+           └─► 脱敏副本 ──► 云端模型分析（cloud）/ 用户提交在线 Agent
 
-红线：
-1. **脱敏在入库前、也在任何 LLM 请求之前完成**；原文只在内存中存在，用完即弃。
-2. 任何附件失败/为空/被跳过都在 ``Attachment`` 上留痕，并写进最终报告顶部。
-3. 外部 IO 全部可注入：``call_llm_fn``、``sleep``、``convert_fn``、``soffice_path``。
+红线（AGENTS.md 第 2、3 条）：
+
+1. **云端模型只收脱敏文本**：``runtime == cloud`` 时，拼进请求体的正文必须已经脱敏；
+   ``runtime == local`` 时直接用原文——原文不出本机，故允许。
+2. ``ExtractedText.text_masked`` 永远只存**脱敏后**文本，原文只存在于本次运行的
+   ``raw_texts`` 字典里（用完即弃，不落库）。
+3. 任何附件失败/为空/被跳过都在 ``Attachment`` 上留痕，并写进最终报告顶部。
+4. 外部 IO 全部可注入：``call_llm_fn``、``sleep``、``convert_fn``、``soffice_path``、
+   ``redact_fn``（脱敏副本用）。
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app import models
+from app import settings
 from app.models import (
     EXTRACT_EMPTY,
     EXTRACT_FAILED,
@@ -30,6 +37,7 @@ from app.models import (
     STAGES,
 )
 from app.services import budget as budget_mod
+from app.services import deidentify
 from app.services import law_index
 from app.services import redact as redact_mod
 from app.services import redact_rules
@@ -51,6 +59,9 @@ from app.services.llm_client import (
 )
 
 ATTACH_SEPARATOR = budget_mod.ATTACH_SEPARATOR
+
+# 脱敏副本放在任务目录下的子目录，和原件分开，避免被当作原件导出
+MASKED_SUBDIR = "masked"
 
 
 @dataclass
@@ -432,8 +443,13 @@ def run_pipeline(
     convert_fn=None,
     soffice_path: str | None = None,
     call_llm_factory=None,
+    redact_fn=None,
 ) -> PipelineResult:
-    """执行一次完整分析。返回结构化结果，**不抛异常**（失败写进 Task.error）。"""
+    """执行一次完整分析。返回结构化结果，**不抛异常**（失败写进 Task.error）。
+
+    送进模型的是原文还是脱敏文本，由**模型配置的 runtime** 决定（不在这里判断）：
+    ``local`` → 原文；``cloud`` → 脱敏文本。
+    """
     session = session_factory()
     result = PipelineResult(ok=False)
     try:
@@ -470,9 +486,15 @@ def run_pipeline(
 
             call_llm_fn = make_http_caller(model_cfg.api_url, decrypt(model_cfg.api_key_encrypted))
 
-        set_progress(session, task, models.PROGRESS_EXTRACTING, 5, "正在抽取文本并脱敏")
+        set_progress(session, task, models.PROGRESS_EXTRACTING, 5, "正在抽取文本并生成脱敏副本")
 
-        # ---- 1) 抽取 + 脱敏（入库前） ----
+        # 送进模型的是原文还是脱敏文本，只看模型标在哪边跑（见 AGENTS.md 第 3 条）：
+        # 本地模型不出本机 → 允许原文；云端模型 → 必须脱敏。
+        from app.services import model_store
+
+        use_raw = model_store.is_local(model_cfg)
+
+        # ---- 1) 抽取 + 脱敏 ----
         if cfg.redact_enabled:
             rules_doc = redact_rules.load_rules()
         else:
@@ -482,6 +504,8 @@ def run_pipeline(
 
         total_redactions = 0
         masked_texts: dict[int, str] = {}
+        # 原文只存在于本次运行的内存里，**不落库**（红线 2）
+        raw_texts: dict[int, str] = {}
         image_paths: list[Path] = []
         for att in attachments:
             stored = Path(att.stored_path) if att.stored_path else None
@@ -521,7 +545,11 @@ def run_pipeline(
                     masked = outcome.text
                     result.notes.append("本次任务关闭了脱敏（redact_enabled=False），敏感信息可能进入模型请求")
                 att.char_count = len(masked)
+                # 脱敏文本永远入库（ExtractedText 只存脱敏文本，红线 2）
                 masked_texts[att.id] = masked
+                # 原文只在本地模型通道使用，保存在内存字典里
+                if use_raw:
+                    raw_texts[att.id] = outcome.text
                 existing = session.scalar(
                     select(models.ExtractedText).where(models.ExtractedText.attachment_id == att.id)
                 )
@@ -547,11 +575,62 @@ def run_pipeline(
                         )
             session.commit()
 
+        # 通道说明写进备注，用户一眼能看出这份报告用的是原文还是脱敏文本
+        if use_raw:
+            result.notes.append(
+                "本次分析使用的是【原文】（模型标记为本地运行），报告中会包含真实姓名与证件号等敏感信息"
+            )
+        else:
+            result.notes.append(
+                "本次分析使用的是【脱敏文本】（模型标记为云端运行），人名/公司名为拼音首字母化名"
+            )
+
+        # ---- 1.1) 附件脱敏副本（供提交云端模型/在线 Agent） ----
+        # 脱敏开关关闭时不生成"脱敏副本"：否则会产出一份名字叫 masked、实际是原文的文件，
+        # 用户拿去提交云端反而更容易外泄。此时明确留痕，不静默。
+        masked_dir = Path(settings.attachments_dir()) / str(task_id) / MASKED_SUBDIR
+        for att in attachments:
+            if not cfg.redact_enabled:
+                att.masked_path = None
+                att.masked_error = "后台已关闭脱敏开关，未生成脱敏副本（不得用于提交云端模型）"
+                continue
+            if att.extract_status not in (EXTRACT_OK, EXTRACT_SKIPPED):
+                # 原件都解析不出来，没有生成脱敏件的基础；原因已在 extract_error 留痕
+                att.masked_path = None
+                att.masked_error = att.extract_error or "原件不可用，未生成脱敏副本"
+                continue
+            stored = Path(att.stored_path) if att.stored_path else None
+            if stored is None or not stored.exists():
+                att.masked_path = None
+                att.masked_error = "原件不存在，无法生成脱敏副本"
+                continue
+            copy_outcome = deidentify.make_masked_copy(
+                stored,
+                masked_dir,
+                att.filename,
+                redact_fn=redact_fn,
+                convert_fn=convert_fn,
+                soffice_path=soffice_path,
+            )
+            att.masked_path = str(copy_outcome.path) if copy_outcome.path else None
+            att.masked_error = copy_outcome.error or None
+            if copy_outcome.status == deidentify.STATUS_FAILED:
+                result.notes.append(f"附件 {att.filename} 的脱敏副本生成失败：{copy_outcome.error}")
+            elif copy_outcome.status == deidentify.STATUS_SKIPPED:
+                result.notes.append(f"附件 {att.filename}：{copy_outcome.error}")
+        if not cfg.redact_enabled:
+            result.notes.append(
+                "脱敏开关已关闭：本次未生成附件脱敏副本，请勿把原件提交给云端模型或在线 Agent"
+            )
+        session.commit()
+
         task.redaction_count = total_redactions
         result.redaction_count = total_redactions
 
         # ---- 2) 三阶段调用 ----
-        material = build_material_text(attachments, masked_texts)
+        # 本地模型送原文、云端模型送脱敏文本（两条通道在此分叉，别在这里反转）
+        material_texts = raw_texts if use_raw else masked_texts
+        material = build_material_text(attachments, material_texts)
         previous: list[str] = []
 
         # 法规库只对 legal_basis 阶段有用。路径来自后台配置（法规库是外部共用资源），
