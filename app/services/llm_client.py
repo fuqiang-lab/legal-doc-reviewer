@@ -134,20 +134,59 @@ def http_call_llm(
         )
     try:
         data = resp.json()
-        content = data["choices"][0]["message"]["content"] or ""
-    except (KeyError, IndexError, ValueError) as exc:
+    except ValueError as exc:
         return LLMCallResult(
             ok=False,
-            error=f"响应格式异常：{exc}；原始响应 {resp.text[:400]}",
+            error=f"响应不是合法 JSON：{exc}；原始响应 {resp.text[:400]}",
+            elapsed_ms=elapsed,
+        )
+    if not isinstance(data, dict):
+        return LLMCallResult(
+            ok=False,
+            error=f"响应结构异常（顶层不是对象）：{resp.text[:400]}",
             elapsed_ms=elapsed,
         )
 
+    message = _first_message(data)
+    if message is None:
+        return LLMCallResult(
+            ok=False,
+            error=f"响应缺少 choices[0].message：{resp.text[:400]}",
+            elapsed_ms=elapsed,
+        )
+
+    # 推理模型（如带 reasoning_content 的服务端）可能只返回思考过程、把正文放在
+    # 别的字段，或 content 直接缺失/为 null。这里按优先级挑正文：
+    # 1) content 为字符串且非空 → 正常路径；
+    # 2) content 是分段数组（部分服务端返回 [{"type":"text","text":...}]）→ 拼接；
+    # 3) 没有正文但有 reasoning_content → 用思考过程兜底，至少让下游能解析出法条，
+    #    并在 error 里留痕，避免把"模型答了但字段不同"误报成"响应格式异常"。
+    content = _pick_text(message, "content")
+    if not content:
+        content = _pick_text(message, "reasoning_content")
+        if content:
+            return LLMCallResult(
+                ok=True,
+                content=content,
+                raw=resp.text,
+                prompt_tokens=int((data.get("usage") or {}).get("prompt_tokens") or 0),
+                completion_tokens=int((data.get("usage") or {}).get("completion_tokens") or 0),
+                model=str(data.get("model") or model),
+                elapsed_ms=elapsed,
+                finish_reason=_finish_reason(data),
+                error="模型只返回了 reasoning_content，正文为空；已用思考过程兜底，内容需人工核对",
+            )
+        return LLMCallResult(
+            ok=False,
+            error=(
+                "响应中没有可用的正文（content 为空，reasoning_content 也为空）；"
+                f"原始响应 {resp.text[:400]}"
+            ),
+            elapsed_ms=elapsed,
+        )
+
+    finish_reason = _finish_reason(data)
     usage = data.get("usage") or {}
-    finish_reason = ""
-    try:
-        finish_reason = str(data["choices"][0].get("finish_reason") or "")
-    except (KeyError, IndexError, AttributeError):
-        finish_reason = ""
     return LLMCallResult(
         ok=True,
         content=content,
@@ -158,6 +197,41 @@ def http_call_llm(
         elapsed_ms=elapsed,
         finish_reason=finish_reason,
     )
+
+
+def _first_message(data: dict[str, Any]) -> dict[str, Any] | None:
+    """取 ``choices[0].message``；结构不对时返回 None（由调用方给出可读错误）。"""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    message = choices[0].get("message") if isinstance(choices[0], dict) else None
+    return message if isinstance(message, dict) else None
+
+
+def _pick_text(message: dict[str, Any], key: str) -> str:
+    """从 message 里取文本字段，兼容字符串与分段数组两种形态。"""
+    value = message.get(key)
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                text = item.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts).strip()
+    return ""
+
+
+def _finish_reason(data: dict[str, Any]) -> str:
+    """取 ``choices[0].finish_reason``；缺失或格式不对时返回空串。"""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return ""
+    return str(choices[0].get("finish_reason") or "")
 
 
 def make_http_caller(api_url: str, api_key: str) -> CallLLMFn:
