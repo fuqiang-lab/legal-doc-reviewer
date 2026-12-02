@@ -67,6 +67,40 @@ winget install --id TheDocumentFoundation.LibreOffice -e
 
 未安装时的行为（按设计降级）：该附件 `extract_status=failed`，`extract_error` 写明「缺少 LibreOffice」，**任务其余文件照常处理，任务最终状态仍可为 done**，详情页红字提示。
 
+### 5. Docker 部署（推荐，已内置 LibreOffice）
+
+仓库自带 `Dockerfile` 与 `docker-compose.yml`，镜像内含 LibreOffice（`.doc` 转换可用）。
+
+```bash
+cd legal-doc-reviewer
+docker compose build          # 首次构建约 3~5 分钟（含 LibreOffice）
+docker compose up -d
+docker compose logs -f        # 从日志里抄「后台登录口令」（只打印一次）
+```
+
+- 访问 `http://<本机IP>:8030`；后台 `http://<本机IP>:8030/admin`
+- 数据全部落在宿主 `./data/`（`app.db`、`attachments/`、`.encryption_key`、`.admin_password`），换容器不丢
+- 法规库以只读方式挂载宿主 `/Users/fuqiang/lawdb` 到容器 `/lawdb`，由 `LDR_LAW_MD_DIR=/lawdb` 生效；换机器只需改 compose 里这一行
+- 模型服务跑在宿主时，「模型配置」的 API 地址填 `http://host.docker.internal:<端口>`（compose 已加 `extra_hosts`）
+- 容器内监听固定 8030（`app/settings.py` 硬编码），宿主端口如需变更只改 compose 的左侧映射
+- **SQLite 库放在命名卷 `legal-doc-reviewer-db`**（VM 内 ext4），`./data/app.db` 是指向 `/app/dbdata/app.db` 的软链接。
+  原因：macOS 共享挂载（VirtioFS）不支持 WAL 需要的共享内存映射，库放在 `./data` 会出现 `app.db-wal` 被异常 unlink，
+  之后读库报 `sqlite3.OperationalError: disk I/O error`、页面 500。附件与 temp 仍在宿主 `./data`，可直接看到。
+- 备份数据库（写出到宿主可见目录）：
+  ```bash
+  docker compose exec legal-doc-reviewer python -c \
+    "import sqlite3; s=sqlite3.connect('/app/data/app.db'); d=sqlite3.connect('/app/data/temp/app.db.bak'); s.backup(d)"
+  ```
+- 容器以 root 运行：macOS Docker Desktop 的 VirtioFS 绑定挂载对自建非 root UID 不可写；容器 root 写出的文件在宿主仍归当前用户
+- 健康检查走 `/health`（探测 10 个依赖），`docker compose ps` 显示 `healthy` 即正常；依赖不全时显示 `degraded` 但不重启
+- **扫描件 PDF 的处理**：`.pdf` 走文本抽取，无文字层时 `extract_status=empty`、附件不参与分析（这是设计行为，非故障）。
+  用 `scripts/pdf_pages_to_png.py` 把每页渲染成 PNG 再上传，则以图片附件进入第一阶段，由多模态模型直接看图：
+  ```bash
+  docker compose exec -T legal-doc-reviewer \
+    python scripts/pdf_pages_to_png.py "/app/data/attachments/1/xxx.pdf" --out /app/data/temp/pages --dpi 150
+  ```
+  单任务最多 10 个文件，6 页以内可一次全选上传。
+
 ---
 
 ## 二、使用

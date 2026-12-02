@@ -1,0 +1,40 @@
+services:
+  legal-doc-reviewer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: legal-doc-reviewer:latest
+    container_name: legal-doc-reviewer
+    restart: unless-stopped
+    ports:
+      # 容器内固定 8030（app/settings.py 硬编码），宿主端口如需变更只改左侧
+      - "8030:8030"
+    volumes:
+      # 运行期数据：附件 / temp / .encryption_key / .admin_password
+      # 宿主目录保持 fuqiang 属主即可，勿 chown 成其他 UID：macOS VirtioFS 会映射成不可写
+      - ./data:/app/data
+      # SQLite 库放命名卷（VM 内 ext4）。macOS 共享挂载不支持 WAL 的共享内存映射，
+      # 放在 ./data 下会出现 app.db-wal 被异常删除 → disk I/O error → 页面 500。
+      # /app/data/app.db 由入口脚本建成指向卷内文件的软链接，应用无感知。
+      - ldr-db:/app/dbdata
+      # 法规库为多个应用共用的外部资源，只读挂载，路径与宿主保持一致
+      - /Users/fuqiang/lawdb:/lawdb:ro
+    environment:
+      - TZ=Asia/Shanghai
+      - LDR_DATA_DIR=/app/data
+      - LDR_LAW_MD_DIR=/lawdb
+      # 后台口令不在此设置：首次启动随机生成并打印到 docker logs，
+      # 之后可从 ./data/.admin_password 读取。
+    extra_hosts:
+      # 模型服务（oMLX 等）跑在宿主上时，后台「模型配置」里填 http://host.docker.internal:<端口>
+      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # 命名卷落盘在 Docker 虚拟机内 ext4，备份见 README「Docker 部署」一节
+  ldr-db:
+    name: legal-doc-reviewer-db
