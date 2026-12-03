@@ -80,7 +80,8 @@ docker compose logs -f        # 从日志里抄「后台登录口令」（只打
 
 - 访问 `http://<本机IP>:8030`；后台 `http://<本机IP>:8030/admin`
 - 数据全部落在宿主 `./data/`（`app.db`、`attachments/`、`.encryption_key`、`.admin_password`），换容器不丢
-- 法规库以只读方式挂载宿主 `/Users/fuqiang/lawdb` 到容器 `/lawdb`，由 `LDR_LAW_MD_DIR=/lawdb` 生效；换机器只需改 compose 里这一行
+- 法规库以只读方式挂载宿主 `/Users/fuqiang/lawdb` 到容器 `/lawdb`，由 `LDR_LAW_MD_DIR=/lawdb` 生效；换机器只需改 compose 里这一行。
+  **后台「法规库目录」请留空**（环境变量已生效），或在选择器里选容器内的 `/lawdb`；填宿主路径（如 `/Users/fuqiang/lawdb`）在容器里不存在，会报「目录不存在」，详见 [5.2](#52-法规库位置外部公共库后台配置)
 - 模型服务跑在宿主时，「模型配置」的 API 地址填 `http://host.docker.internal:<端口>`（compose 已加 `extra_hosts`）
 - 容器内监听固定 8030（`app/settings.py` 硬编码），宿主端口如需变更只改 compose 的左侧映射
 - **SQLite 库放在命名卷 `legal-doc-reviewer-db`**（VM 内 ext4），`./data/app.db` 是指向 `/app/dbdata/app.db` 的软链接。
@@ -383,6 +384,29 @@ $env:LDR_LAW_MD_DIR = "E:\LawData\lawdb"
 
 后台保存时会先校验路径：目录是否存在、是否含 `_index.json`、索引里有没有可用记录，
 **不合法就拒绝保存并说明原因**，不会静默存一个坏路径。页面上同时显示该库的法规数与条文数。
+
+#### 怎么填这个路径（尤其 Docker）
+
+页面上的路径框带一个**服务端目录浏览**（点「浏览…」逐级点选，含 `_index.json` 的目录会标出「法规库：N 部」，
+可一键「选它」填进输入框），也能直接手填绝对路径，两者共用一个输入框。
+
+关键：**浏览的是服务端进程能看到的目录，不是你的电脑上的目录。**
+
+- **Docker 部署**：浏览器在宿主机上，宿主机路径（如 macOS 的 `/Users/xxx/lawdb`）在容器里根本不存在。
+  必须选容器内的挂载点 `/lawdb`（由 compose 的 `- /Users/.../lawdb:/lawdb:ro` 挂进来）。
+  填 `/Users/xxx/lawdb` 会报「目录不存在」——这不是 bug，是路径视角错了。
+- **未跑 Docker（本机直接运行）**：填本机绝对路径，如 `D:\LawData\lawdb`。
+
+走 Docker 时更省事的做法是**让环境变量生效、路径框留空**：compose 里已设 `LDR_LAW_MD_DIR=/lawdb`，
+它的优先级高于数据库配置。此时页面会显示「已由环境变量 LDR_LAW_MD_DIR 指定」，保存后的提示语也会说明
+「法规库由环境变量指定，共 N 部法、M 条条文，此处留空即可」——不会再出现「未配置法规库」这种自相矛盾的提示。
+
+浏览器的快捷入口默认是「容器挂载点 `/lawdb`」和「macOS 宿主法规库 `/Users/fuqiang/lawdb`」。
+换机器或想加自己的常用目录，用环境变量覆盖（分号分隔，空串表示不要快捷入口）：
+
+```powershell
+$env:LDR_LAW_DIR_SHORTCUTS = "本项目库=D:\LawData\lawdb;备用=E:\LawData\lawdb"
+```
 
 > 目录只要存在且含 `_index.json` 即可，其余 Markdown 按索引**按需读取**，
 > 因此库可以放在只读挂载盘或网盘上。

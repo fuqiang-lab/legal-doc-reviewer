@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -112,7 +112,44 @@ def settings_page(request: Request):
         law_dir_text=law_dir_text,
         law_info=law_info,
         law_dir_from_env=env_law_dir is not None,
+        law_dir_env=str(env_law_dir) if env_law_dir is not None else "",
+        law_dir_shortcuts=app_settings.law_dir_shortcuts(),
     )
+
+
+@router.get("/law-dirs")
+def law_dirs(request: Request, path: str = ""):
+    """目录浏览：返回 ``path`` 下的一级子目录，供后台选择法规库目录。
+
+    只列目录、不读文件内容；每个条目附带 ``is_library`` 标记（是否含
+    ``_index.json``），前端据此把合法法规库标出来。
+
+    必须登录：这个接口会暴露服务端文件系统结构。
+    """
+    redirect = _guard(request)
+    if redirect:
+        return redirect
+
+    target = (path or "").strip()
+    if not target:
+        # 第一次打开：优先落在当前生效的法规库上，其次是第一个快捷入口
+        env_dir = app_settings.law_md_dir()
+        shortcuts = app_settings.law_dir_shortcuts()
+        target = str(env_dir) if env_dir is not None else (shortcuts[0][1] if shortcuts else "/")
+
+    listing = law_index.list_subdirs(target)
+    payload = {
+        "ok": listing.ok,
+        "path": listing.path,
+        "parent": listing.parent,
+        "error": listing.error,
+        "truncated": listing.truncated,
+        "entries": [
+            {"name": e.name, "path": e.path, "is_library": e.is_library, "label": e.label}
+            for e in listing.entries
+        ],
+    }
+    return JSONResponse(payload)
 
 
 @router.post("")
@@ -160,19 +197,40 @@ def settings_save(
     queue_worker.get_worker().set_max_workers(workers)
 
     response = RedirectResponse(url="/admin", status_code=303)
-    if law_status is not None and law_status.ok:
-        web.add_flash(
-            response,
-            f"配置已保存（并发数 {workers}；法规库 {law_status.laws} 部、约 {law_status.articles} 条）。",
-            "success",
-        )
-    else:
-        web.add_flash(
-            response,
-            f"配置已保存（并发数 {workers}；未配置法规库，引用将标注待核实）。",
-            "success",
-        )
+    web.add_flash(response, _saved_flash(workers, raw_law_dir), "success")
     return response
+
+
+def _saved_flash(workers: int, raw_law_dir: str) -> str:
+    """拼接「配置已保存」的提示语。
+
+    关键：**按实际生效的配置说话**，而不是只看这次提交的表单值。
+    环境变量 ``LDR_LAW_MD_DIR`` 优先级高于数据库（见 settings.law_md_dir），
+    所以表单留空、而环境变量已指定法规库时，说「未配置法规库」就是自相矛盾的
+    错误提示——用户会以为法条核验没生效。
+    """
+    head = f"配置已保存（并发数 {workers}"
+    env_dir = app_settings.law_md_dir()
+    db_dir = Path(raw_law_dir) if raw_law_dir else None
+    effective = env_dir or db_dir
+
+    if effective is None:
+        return head + "；未配置法规库，引用将标注待核实）。"
+
+    info = law_index.inspect_library(effective)
+    if not info.ok:
+        # 只会出现在环境变量指向坏目录的情形：表单值不合法在上面已被拒绝。
+        # 用「已保存」+「但…不可用」的句式，既说明表单已存下，也不掩盖问题。
+        return head + f"；但环境变量 LDR_LAW_MD_DIR 指向的法规库不可用：{info.error}）。"
+
+    scale = f"{info.laws} 部法、{info.articles} 条条文"
+    if env_dir is not None and db_dir is not None:
+        note = f"法规库按环境变量 LDR_LAW_MD_DIR={env_dir} 生效，共 {scale}；表单路径已存入数据库，去掉环境变量后生效"
+    elif env_dir is not None:
+        note = f"法规库由环境变量 LDR_LAW_MD_DIR={env_dir} 指定，共 {scale}，此处留空即可"
+    else:
+        note = f"法规库 {scale}"
+    return head + f"；{note}）。"
 
 
 @router.post("/test-connection")

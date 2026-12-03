@@ -504,6 +504,172 @@ def test_settings_save_accepts_valid_law_dir(client, tmp_path):
     session.close()
 
 
+def _make_lib(root: Path, n_articles: int = 1) -> Path:
+    """造一个最小可用的法规库目录（_index.json + 一份 md）。"""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "民法典.md").write_text("# 中华人民共和国民法典\n", encoding="utf-8")
+    (root / "_index.json").write_text(
+        json.dumps(
+            {
+                "files": {
+                    "民法典.md": {
+                        "ok": True,
+                        "title": "中华人民共和国民法典",
+                        "category": "民法商法",
+                        "articles": n_articles,
+                        "md": "民法典.md",
+                        "source_file": "民法典.md",
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_save_with_blank_form_and_env_law_dir_says_configured(client, tmp_path, monkeypatch):
+    """环境变量已指定法规库、表单留空时，提示语不能说「未配置法规库」。
+
+    这是用户实际踩到的坑：上方绿字说「未配置法规库，引用将标注待核实」，
+    下方 status 区却显示「当前法规库可用：19435 部法」，自相矛盾。
+    """
+    lib = _make_lib(tmp_path / "lawdb", n_articles=42)
+    monkeypatch.setenv("LDR_LAW_MD_DIR", str(lib))
+
+    login(client)
+    token = csrf(client)
+    resp = client.post(
+        "/admin",
+        data={"max_workers": "2", "law_md_dir": "", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    body = resp.text
+    # 提示语必须承认法规库已被环境变量指定
+    assert "未配置法规库" not in body
+    assert "LDR_LAW_MD_DIR" in body
+    assert "1 部法、42 条条文" in body
+
+
+def test_save_with_env_law_dir_unavailable_reports_error(client, tmp_path, monkeypatch):
+    """环境变量指向坏目录时，提示语要明说不可用，不能假装配置成功。"""
+    monkeypatch.setenv("LDR_LAW_MD_DIR", str(tmp_path / "不存在"))
+
+    login(client)
+    token = csrf(client)
+    resp = client.post(
+        "/admin",
+        data={"max_workers": "2", "law_md_dir": "", "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert "不可用" in resp.text
+
+
+def test_save_with_both_env_and_db_dir_mentions_priority(client, tmp_path, monkeypatch):
+    """环境变量与数据库都有效时，提示语要说明环境变量优先、表单值已存库。"""
+    env_lib = _make_lib(tmp_path / "envlib", n_articles=3)
+    db_lib = _make_lib(tmp_path / "dblib", n_articles=7)
+    monkeypatch.setenv("LDR_LAW_MD_DIR", str(env_lib))
+
+    login(client)
+    token = csrf(client)
+    resp = client.post(
+        "/admin",
+        data={"max_workers": "2", "law_md_dir": str(db_lib), "csrf_token": token},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert "环境变量优先" in resp.text or "按环境变量" in resp.text
+    # 表单值仍然存库，供去掉环境变量后生效
+    session = database.get_session()
+    cfg = session.get(models.LLMSettings, 1)
+    assert cfg.law_md_dir == str(db_lib)
+    session.close()
+
+
+def test_law_dirs_requires_login(client):
+    """目录浏览接口暴露服务端文件结构，未登录必须拒绝。"""
+    resp = client.get("/admin/law-dirs", params={"path": "/"}, follow_redirects=False)
+    assert resp.status_code == 303
+    assert "/admin/login" in resp.headers["location"]
+
+
+def test_law_dirs_lists_subdirs_and_flags_libraries(client, tmp_path, monkeypatch):
+    """浏览接口列出子目录，并标出哪些是法规库。"""
+    base = tmp_path / "browse"
+    base.mkdir()
+    _make_lib(base / "lawdb", n_articles=5)
+    (base / "普通目录").mkdir()
+    (base / ".隐藏目录").mkdir()
+
+    login(client)
+    resp = client.get("/admin/law-dirs", params={"path": str(base)})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    names = [e["name"] for e in data["entries"]]
+    assert "lawdb" in names
+    assert "普通目录" in names
+    assert ".隐藏目录" not in names, "隐藏目录不应出现在选择器里"
+    # 法规库排前面
+    assert names[0] == "lawdb"
+
+    lib_entry = next(e for e in data["entries"] if e["name"] == "lawdb")
+    assert lib_entry["is_library"] is True
+    # 标签报告的是「几部法」，不是条文数
+    assert "1 部" in lib_entry["label"]
+    plain = next(e for e in data["entries"] if e["name"] == "普通目录")
+    assert plain["is_library"] is False
+
+
+def test_law_dirs_handles_missing_dir(client, tmp_path):
+    """不存在的目录返回 ok=False + 中文错误，而不是 500。"""
+    login(client)
+    resp = client.get("/admin/law-dirs", params={"path": str(tmp_path / "nope")})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is False
+    assert "目录不存在" in data["error"]
+
+
+def test_law_dirs_normalizes_traversal(client, tmp_path, monkeypatch):
+    """带 .. 的路径被归一化成绝对路径，不会越权到合法范围之外。"""
+    base = tmp_path / "browse2"
+    base.mkdir()
+    (base / "child").mkdir()
+    login(client)
+
+    resp = client.get("/admin/law-dirs", params={"path": str(base / "child" / "..")})
+    data = resp.json()
+    assert data["ok"] is True
+    # resolve() 之后应回到 base 本身，而不是字面上带着 child/..
+    assert Path(data["path"]).resolve() == base.resolve()
+
+
+def test_law_dirs_defaults_to_env_law_dir(client, tmp_path, monkeypatch):
+    """不传 path 时默认落在当前生效的法规库上，省去用户逐级点。"""
+    lib = _make_lib(tmp_path / "envlib")
+    monkeypatch.setenv("LDR_LAW_MD_DIR", str(lib))
+    login(client)
+
+    data = client.get("/admin/law-dirs").json()
+    assert data["ok"] is True
+    assert Path(data["path"]).resolve() == lib.resolve()
+
+
+def test_settings_page_renders_picker_controls(client):
+    """页面要有选择器控件，且输入框仍提交 law_md_dir（手填兜底）。"""
+    login(client)
+    html = client.get("/admin").text
+    assert 'id="law-dir-input"' in html
+    assert 'name="law_md_dir"' in html
+    assert 'id="law-browse-btn"' in html
+    assert "/admin/law-dirs" in html
+
+
 # --------------------------------------------------------------------------- #
 # A7：改提示词 → 新任务请求体含新关键字
 # --------------------------------------------------------------------------- #

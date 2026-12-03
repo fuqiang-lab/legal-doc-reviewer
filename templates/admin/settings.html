@@ -59,16 +59,44 @@
     法规库<strong>不放在本项目目录内</strong>，可供多个应用共用；此处配置它的绝对路径。
   </p>
 
-  <label class="field">
-    <span>法规库目录（含 <code>_index.json</code> 的目录，如 <code>D:\LawData\lawdb</code>）</span>
-    <input type="text" name="law_md_dir" value="{{ law_dir_text }}"
-           placeholder="D:\LawData\lawdb" spellcheck="false">
-  </label>
+  <div class="field">
+    <span>法规库目录（含 <code>_index.json</code> 的目录）</span>
+    <div class="pathpicker" id="law-picker">
+      <input type="text" name="law_md_dir" id="law-dir-input" value="{{ law_dir_text }}"
+             placeholder="点右侧「浏览」逐级选择，或直接粘贴绝对路径" spellcheck="false"
+             autocomplete="off">
+      <button type="button" class="ghost" id="law-browse-btn"
+              aria-expanded="false" aria-controls="law-panel">浏览…</button>
+    </div>
+    <p class="muted small picker-hint" id="law-picker-hint">
+      列出的目录是<strong>服务端进程可见</strong>的路径；容器部署时宿主机的路径在容器内不存在，
+      请选容器里的挂载点（如 <code>/lawdb</code>）。也可以直接在输入框里手填。
+    </p>
+
+    <div class="pathpicker-panel" id="law-panel" hidden>
+      <div class="picker-head">
+        <div class="picker-shortcuts" id="law-shortcuts">
+          {% for name, p in law_dir_shortcuts %}
+          <button type="button" class="chip" data-path="{{ p }}">{{ name }}</button>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="picker-current">
+        <button type="button" class="ghost picker-up" id="law-up" title="上一级">↑</button>
+        <code id="law-current">{{ law_dir_env or law_info.path or "" }}</code>
+        <button type="button" class="ghost picker-use" id="law-use-current"
+                title="就用当前这个目录">用此目录</button>
+      </div>
+      <ul class="picker-list" id="law-list"></ul>
+      <p class="picker-msg muted small" id="law-msg"></p>
+    </div>
+  </div>
 
   {% if law_dir_from_env %}
   <div class="notice notice-warn">
-    已由环境变量 <code>LDR_LAW_MD_DIR</code> 指定法规库位置，环境变量优先级高于此处配置；
-    下方状态按环境变量指向的目录显示。
+    已由环境变量 <code>LDR_LAW_MD_DIR</code> 指定法规库位置（<code>{{ law_dir_env }}</code>），
+    环境变量<strong>优先级高于此处配置</strong>，下方状态按环境变量指向的目录显示。
+    此时本页保存的路径仍会存进数据库，但只有在去掉环境变量后才生效。
   </div>
   {% endif %}
 
@@ -122,4 +150,132 @@
   </p>
   <a class="ghost" href="/admin/redaction">编辑脱敏规则</a>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 法规库目录选择器：输入框 + 服务端目录浏览融合在同一个控件里。
+// 目录列表由服务端 /admin/law-dirs 提供（不是浏览器选目录——容器部署时
+// 浏览器在宿主机上，选出来的宿主路径在容器内不存在，正是原来报错的根因）。
+(function () {
+  const input = document.getElementById('law-dir-input');
+  const panel = document.getElementById('law-panel');
+  const browseBtn = document.getElementById('law-browse-btn');
+  const list = document.getElementById('law-list');
+  const msg = document.getElementById('law-msg');
+  const current = document.getElementById('law-current');
+  const upBtn = document.getElementById('law-up');
+  const useCurrent = document.getElementById('law-use-current');
+  const shortcuts = document.getElementById('law-shortcuts');
+  if (!input || !panel) return;
+
+  let here = null;   // 当前浏览到的目录
+  let parent = null; // 上一级
+
+  function setMsg(text, isError) {
+    msg.textContent = text || '';
+    msg.className = 'picker-msg small ' + (isError ? 'text-danger' : 'muted');
+  }
+
+  function render(data) {
+    list.innerHTML = '';
+    if (!data.ok) {
+      setMsg(data.error || '无法读取该目录', true);
+      current.textContent = data.path || '';
+      upBtn.disabled = true;
+      return;
+    }
+    here = data.path;
+    parent = data.parent;
+    current.textContent = data.path;
+    upBtn.disabled = !parent;
+    setMsg(data.truncated ? '子目录过多，只显示前 500 个' : '');
+
+    if (!data.entries.length) {
+      const li = document.createElement('li');
+      li.className = 'picker-empty';
+      li.textContent = '这里没有子目录。如果本目录就是法规库，点「用此目录」。';
+      list.appendChild(li);
+      return;
+    }
+
+    data.entries.forEach(function (e) {
+      const li = document.createElement('li');
+      const enter = document.createElement('button');
+      enter.type = 'button';
+      enter.className = 'picker-enter';
+      enter.innerHTML = '<span class="picker-name"></span>';
+      enter.querySelector('.picker-name').textContent = e.name;
+      if (e.is_library) {
+        const tag = document.createElement('span');
+        tag.className = 'picker-badge';
+        tag.textContent = e.label.match(/（法规库：?(\d+) 部）/)
+          ? e.label.match(/（法规库：?(\d+) 部）/)[0]
+          : '法规库';
+        enter.appendChild(tag);
+      }
+      enter.addEventListener('click', function () { load(e.path); });
+      li.appendChild(enter);
+
+      if (e.is_library) {
+        const pick = document.createElement('button');
+        pick.type = 'button';
+        pick.className = 'ghost picker-pick';
+        pick.textContent = '选它';
+        pick.title = '把 ' + e.path + ' 填入输入框';
+        pick.addEventListener('click', function () { choose(e.path); });
+        li.appendChild(pick);
+      }
+      list.appendChild(li);
+    });
+  }
+
+  function load(path) {
+    setMsg('读取中…');
+    fetch('/admin/law-dirs?path=' + encodeURIComponent(path || ''), {
+      credentials: 'same-origin'
+    })
+      .then(function (r) {
+        if (r.status === 401 || r.redirected) {
+          throw new Error('登录已失效，请刷新页面重新登录');
+        }
+        return r.json();
+      })
+      .then(render)
+      .catch(function (err) { setMsg(err.message || '读取失败', true); });
+  }
+
+  function choose(path) {
+    input.value = path;
+    setMsg('已填入：' + path + '（点「保存配置」生效）');
+  }
+
+  function open() {
+    panel.hidden = false;
+    browseBtn.setAttribute('aria-expanded', 'true');
+    const start = (input.value || '').trim();
+    load(start || '');
+  }
+
+  function close() {
+    panel.hidden = true;
+    browseBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  browseBtn.addEventListener('click', function () {
+    panel.hidden ? open() : close();
+  });
+  upBtn.addEventListener('click', function () { if (parent) load(parent); });
+  useCurrent.addEventListener('click', function () { if (here) choose(here); });
+  if (shortcuts) {
+    shortcuts.addEventListener('click', function (ev) {
+      const btn = ev.target.closest('.chip');
+      if (btn) load(btn.dataset.path);
+    });
+  }
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !panel.hidden) close();
+  });
+})();
+</script>
 {% endblock %}

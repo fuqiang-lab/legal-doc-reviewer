@@ -106,6 +106,86 @@ a:hover { text-decoration: underline; }
 textarea { min-height: 120px; resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 input:focus, textarea:focus, select:focus { outline: 2px solid #cfe1f5; border-color: #9bc0e4; }
 
+/* 法规库目录选择器：输入框与目录浏览融合在同一控件内 */
+.pathpicker { display: flex; gap: 8px; align-items: stretch; width: 100%; }
+.pathpicker > input[type="text"] {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.pathpicker > button { flex: 0 0 auto; white-space: nowrap; }
+.picker-hint { margin: 6px 0 0; }
+.pathpicker-panel {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfd;
+  padding: 10px 12px 8px;
+}
+.picker-head { margin-bottom: 8px; }
+.picker-shortcuts { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
+  background: var(--brand-soft);
+  border: 1px solid #cfe1f5;
+  color: var(--brand);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chip:hover { background: #dcebf7; }
+.picker-current {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.picker-current code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #f0f2f5;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.picker-up, .picker-use { padding: 3px 10px; font-size: 12px; flex: 0 0 auto; }
+.picker-up:disabled { opacity: .4; cursor: default; }
+.picker-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 280px; overflow-y: auto; }
+.picker-list li { display: flex; gap: 6px; align-items: center; border-bottom: 1px solid #f0f2f5; }
+.picker-list li:last-child { border-bottom: none; }
+.picker-enter {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 7px 6px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+}
+.picker-enter:hover { background: var(--brand-soft); }
+.picker-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-badge {
+  flex: 0 0 auto;
+  font-size: 11px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+.picker-pick { flex: 0 0 auto; padding: 3px 10px; font-size: 12px; }
+.picker-empty { padding: 8px 6px; font-size: 12px; color: var(--muted); }
+.picker-msg { margin: 6px 0 0; min-height: 16px; }
+
 .dropzone {
   border: 2px dashed #c6d2de;
   border-radius: 10px;

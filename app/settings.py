@@ -74,6 +74,29 @@ def db_url() -> str:
     return f"sqlite:///{db_path().as_posix()}"
 
 
+def law_dir_shortcuts() -> list[tuple[str, str]]:
+    """后台「法规库目录」选择器里的快捷入口：(显示名, 路径)。
+
+    路径一律是**服务端进程可见**的路径——容器部署时用户浏览器在宿主机上，
+    浏览器选出来的路径服务端读不到，所以目录浏览必须由服务端自己做。
+
+    可用 ``LDR_LAW_DIR_SHORTCUTS`` 覆盖，格式 ``名称=路径;名称=路径``；设置为空串
+    表示不要任何快捷入口。默认值面向容器（``/lawdb`` 是 compose 里的挂载点）
+    与 macOS 宿主两种部署方式。
+    """
+    raw = os.environ.get("LDR_LAW_DIR_SHORTCUTS")
+    if raw is not None:
+        items: list[tuple[str, str]] = []
+        for chunk in raw.split(";"):
+            name, _, path = chunk.partition("=")
+            name, path = name.strip(), path.strip()
+            if name and path:
+                items.append((name, path))
+        return items
+
+    return [("容器挂载点 /lawdb", "/lawdb"), ("macOS 宿主法规库", "/Users/fuqiang/lawdb")]
+
+
 def law_md_dir() -> Path | None:
     """法规库 Markdown 目录（后台配置，也接受 ``LDR_LAW_MD_DIR`` 环境变量）。
 

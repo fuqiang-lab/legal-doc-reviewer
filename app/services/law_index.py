@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -412,6 +413,104 @@ class LibraryInfo:
         if self.warnings:
             text += "；" + "；".join(self.warnings)
         return text
+
+
+# --------------------------------------------------------------------------- #
+# 目录浏览（后台「法规库目录」选择器用）
+# --------------------------------------------------------------------------- #
+MAX_CHILDREN = 500
+
+
+@dataclass(frozen=True)
+class DirEntry:
+    """目录浏览里的一级子目录。"""
+
+    name: str
+    path: str
+    is_library: bool  # 该目录含 _index.json，可以直接当法规库
+    laws: int = 0     # 仅 is_library 时统计，0 表示读不到规模
+
+    @property
+    def label(self) -> str:
+        """给下拉列表看的单行文案。"""
+        if self.is_library:
+            return f"{self.name}（法规库：{self.laws} 部）" if self.laws else f"{self.name}（法规库）"
+        return self.name
+
+
+@dataclass(frozen=True)
+class DirListing:
+    """一次目录浏览的结果。"""
+
+    ok: bool
+    path: str = ""
+    parent: str | None = None
+    entries: list[DirEntry] = field(default_factory=list)
+    truncated: bool = False
+    error: str = ""
+
+
+def _safe_resolve(raw: str | Path | None) -> Path:
+    """把用户给的路径归一化成绝对路径；失败时退回原样（不抛异常）。"""
+    if raw is None or not str(raw).strip():
+        return Path("/")
+    try:
+        return Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return Path(str(raw))
+
+
+def has_index(path: Path) -> bool:
+    """目录是否含 ``_index.json``（即可以直接当法规库用）。"""
+    try:
+        return path.is_dir() and (path / "_index.json").is_file()
+    except OSError:
+        return False
+
+
+def list_subdirs(root: str | Path | None, max_children: int = MAX_CHILDREN) -> DirListing:
+    """列出某个目录下的一级子目录，供后台选择器逐级点选。
+
+    只列出目录，**不读任何文件内容**，只对含 ``_index.json`` 的目录统计规模
+    （规模取自索引，仍不返回正文）。不抛异常，失败信息放在 ``error``。
+
+    服务端自己遍历文件系统，而不是让浏览器选目录：容器部署时浏览器在宿主机上，
+    浏览器给出的路径（如宿主 mac 的 ``/Users/...``）在容器里根本不存在。
+    """
+    if root is None or not str(root).strip():
+        return DirListing(ok=False, error="未指定目录")
+
+    base = _safe_resolve(root)
+    if not base.exists():
+        return DirListing(ok=False, path=str(base), error=f"目录不存在：{base}")
+    if not base.is_dir():
+        return DirListing(ok=False, path=str(base), error=f"不是目录：{base}")
+
+    try:
+        with os.scandir(base) as it:
+            names = [e.name for e in it if e.is_dir(follow_symlinks=False)]
+    except OSError as exc:
+        return DirListing(ok=False, path=str(base), error=f"无法读取目录：{exc.strerror or exc}")
+
+    names.sort(key=lambda n: n.lower())
+    truncated = len(names) > max_children
+    entries: list[DirEntry] = []
+    for name in names[:max_children]:
+        child = base / name
+        if name.startswith("."):
+            continue  # 隐藏目录（.venv、.git 之类）不进列表
+        is_lib = has_index(child)
+        laws = 0
+        if is_lib:
+            afford = load_index(child)
+            laws = len(afford)
+        entries.append(DirEntry(name=name, path=str(child), is_library=is_lib, laws=laws))
+
+    # 法规库排前面，其余按名字
+    entries.sort(key=lambda e: (not e.is_library, e.name.lower()))
+
+    parent = str(base.parent) if base.parent != base else None
+    return DirListing(ok=True, path=str(base), parent=parent, entries=entries, truncated=truncated)
 
 
 def inspect_library(root: Path | None) -> LibraryInfo:
