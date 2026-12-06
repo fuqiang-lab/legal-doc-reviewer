@@ -111,17 +111,18 @@ def test_person_names_become_pinyin_initials(parsed):
     assert "诉" in res.text
 
 
-def test_company_names_become_pinyin_initials(parsed):
-    """公司名按拼音首字母化名：华南公司 → HNGS（去掉「有限公司」等组织形式词）。"""
+def test_company_names_become_xxx(parsed):
+    """公司名按约定替换为 XXX（不再保留拼音首字母）。"""
     res = redact.redact_text("被告北京华夏腾达建筑工程有限公司拒不付款。", parsed.rules)
     assert "北京华夏腾达建筑工程有限公司" not in res.text
-    assert "BJHXTDJZGCGS" in res.text
+    assert "华夏腾达" not in res.text
+    assert "XXX拒不付款。" in res.text
     # 角色词保留
-    assert res.text.startswith("被告BJHXTDJZGCGS")
+    assert "被告XXX" in res.text
 
 
 def test_company_suffix_stripped_before_initials():
-    """取首字母前剥掉组织形式后缀，但「公司」「集团」二字保留参与。"""
+    """拼音化名能力保留（自定义规则写 company 时仍用），但不影响默认的 XXX 约定。"""
     from app.services import pinyin
 
     assert pinyin.company_code("华南公司") == "HNGS"
@@ -132,22 +133,32 @@ def test_company_suffix_stripped_before_initials():
     assert pinyin.person_code("王小明") == "WXM"
 
 
-def test_same_initials_get_ab_suffix(parsed):
-    """首字母相同的不同主体必须靠 _A/_B 区分，否则会被误读成同一个。"""
+def test_same_initials_share_one_xxx(parsed):
+    """首字母相同的不同公司不再用 _A/_B 区分——区分本身就是可识别信息。"""
     res = redact.redact_text("华南公司诉华农公司，华能集团有限公司参与调解。", parsed.rules)
-    assert "HNGS_A" in res.text and "HNGS_B" in res.text
-    # 首字母不同的华能集团不应被加后缀
-    assert "HNJT" in res.text and "HNJT_" not in res.text
-    # 「诉」保留
-    assert "HNGS_A诉HNGS_B" in res.text
+    assert "华南" not in res.text and "华农" not in res.text and "华能" not in res.text
+    assert "_A" not in res.text and "_B" not in res.text
+    # 两家名字都换成 XXX，「诉」保留，句子结构不断
+    assert "XXX诉XXX" in res.text
 
 
 def test_same_company_reuses_same_alias(parsed):
-    """同一公司在全文复用同一个化名，不会因为重复出现而另起编号。"""
+    """同一公司重复出现时仍替换为同一个 XXX。"""
     res = redact.redact_text("华南公司起诉，华南公司败诉。", parsed.rules)
-    assert res.text.count("HNGS") == 2
-    items = [i for i in res.items if i.kind == "公司"]
-    assert len(items) == 1, "同一公司只应产生一条脱敏记录"
+    assert res.text.count("XXX") == 2
+    assert "华南" not in res.text
+
+
+def test_role_prefix_not_swallowed_into_company(parsed):
+    """角色词不能被吞进 XXX：「被告…有限公司」→「被告XXX」而不是「被XXX」。"""
+    res = redact.redact_text("被告天津华夏建筑工程有限公司拒不付款。", parsed.rules)
+    assert res.text.startswith("被告XXX"), res.text
+
+
+def test_company_regex_keeps_two_entities_apart(parsed):
+    """回归：公司名正则不能把「A公司诉B公司」吞成一个长名。"""
+    res = redact.redact_text("华南公司诉华农公司。", parsed.rules)
+    assert res.text == "XXX诉XXX。"
 
 
 def test_alias_record_does_not_store_raw_name(parsed):
@@ -193,6 +204,63 @@ def test_empty_and_plain_text(parsed):
     assert redact.redact_text("", parsed.rules).text == ""
     plain = "本合同自双方签字之日起生效。"
     assert redact.redact_text(plain, parsed.rules).text == plain
+
+
+# --------------------------------------------------------------------------- #
+# 地名 / 工程名称 / 工程地点 / 甲乙方（真实脱敏件回归）
+# --------------------------------------------------------------------------- #
+CONTRACT_SAMPLE = """工程名称：小营盘村土地苫盖及建设围挡项目
+工程地点：天津市津南区小营盘村
+5、质量以及技术要求：合格。按天津市工程建设标准验收。
+8.5乙方按天津市有关文件规定承担其施工人员的人身保险等费用。
+"""
+CONTRACT_LEAKS = ("小营盘", "天津市", "津南区", "苫盖及建设围挡项目")
+
+
+def test_contract_project_name_masked(parsed):
+    res = redact.redact_text("工程名称：小营盘村土地苫盖及建设围挡项目", parsed.rules)
+    assert res.text == "工程名称：XXX", res.text
+
+
+def test_contract_site_masked(parsed):
+    """工程地点整段替换，不要求有门牌号（详细地址规则要求「路+门牌号」，这里会漏）。"""
+    res = redact.redact_text("工程地点：天津市津南区小营盘村", parsed.rules)
+    assert res.text == "工程地点：XXX", res.text
+
+
+def test_bare_city_name_masked(parsed):
+    """正文里裸写的地级市也要替换，否则换个村名仍能定位到项目。"""
+    res = redact.redact_text("合格。按天津市工程建设标准验收。", parsed.rules)
+    assert "天津市" not in res.text
+    assert res.text == "合格。按XXX工程建设标准验收。", res.text
+
+
+def test_full_contract_has_no_place_leak(parsed):
+    """端到端：整段合同脱敏后不得残留任何地名/项目名。"""
+    res = redact.redact_text(CONTRACT_SAMPLE, parsed.rules)
+    for leaked in CONTRACT_LEAKS:
+        assert leaked not in res.text, f"脱敏后仍残留「{leaked}」：{res.text}"
+
+
+def test_statute_names_not_masked(parsed):
+    """法规名称不是地名：《XX市…条例》不能被当成地名吃掉。"""
+    text = "依照《中华人民共和国合同法》和《天津市建筑市场管理条例》执行。"
+    assert redact.redact_text(text, parsed.rules).text == text
+
+
+def test_party_label_kept_and_name_masked(parsed):
+    """甲方/乙方标签保留、名称换 XXX；无冒号的条款指代不被误伤。"""
+    res = redact.redact_text("甲方：天津华夏建设发展有限公司\n乙方：张三", parsed.rules)
+    assert "甲方：XXX" in res.text
+    assert "天津华夏" not in res.text
+    clause = "7.1甲方对乙方施工质量及进度进行监督和控制。"
+    assert redact.redact_text(clause, parsed.rules).text == clause, "条款里的「甲方/乙方」不是字段，不能替换"
+
+
+def test_geography_without_han_boundary_not_forced(parsed):
+    """地名后紧跟汉字也要命中（早期版本用 `(?!汉字)` 会让「天津市有关文件」整条让位）。"""
+    res = redact.redact_text("乙方按天津市有关文件规定承担费用。", parsed.rules)
+    assert "天津市" not in res.text
 
 
 # --------------------------------------------------------------------------- #

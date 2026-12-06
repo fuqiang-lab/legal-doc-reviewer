@@ -316,7 +316,7 @@ def test_a6_detail_shows_three_stage_reports_and_attachments(client):
     assert "缺少 LibreOffice" in html, "解析失败原因必须显示"
     assert "未参与分析" in html, "告警区必须显式列出未参与附件"
     assert "身份证#1" in html
-    assert "人名、公司名按设计" in html and "拼音首字母" in html
+    assert "按拼音首字母" in html and "XXX" in html, "结果页必须说明地名/当事人替换为 XXX"
 
 
 def test_detail_escapes_html_from_model_output(client):

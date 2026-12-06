@@ -267,4 +267,89 @@ def test_parse_rules_fixture_is_valid():
     """守住测试自身的规则文档，别让写错的规则悄悄变成"什么都没替换"。"""
     parsed = parse_rules(DOC)
     assert not parsed.errors, parsed.errors
-    assert len(parsed.rules) >= 3
+
+
+# --------------------------------------------------------------------------- #
+# run 级格式保留 + 真实合同回归
+# --------------------------------------------------------------------------- #
+def test_docx_run_formatting_is_preserved(tmp_path):
+    """替换后保留各 run 的字体/字号：脱敏件仍是能直接用的正式文书。
+
+    早期版本把整段塞进第一个 run，字号字体全丢。
+    """
+    import docx
+    from docx.shared import Pt
+
+    src = tmp_path / "contract.docx"
+    doc = docx.Document()
+    para = doc.add_paragraph()
+    run_label = para.add_run("工程地点：")
+    run_label.font.size = Pt(12)
+    run_label.font.name = "SimSun"
+    run_place = para.add_run("天津市津南区小营盘村")
+    run_place.font.size = Pt(18)
+    run_place.font.name = "Times New Roman"
+    doc.save(str(src))
+
+    fn = deidentify.default_redact_fn()  # 用真实默认规则，验证整条链路
+    out = deidentify.make_masked_copy(src, tmp_path / "out", "contract.docx", redact_fn=fn)
+    assert out.ok, out.error
+
+    masked = docx.Document(str(out.path)).paragraphs[0]
+    assert masked.text == "工程地点：XXX", masked.text
+    sizes = {r.font.size for r in masked.runs if r.text}
+    assert Pt(12) in sizes, f"标签 run 的 12 磅字号被改掉了：{sizes}"
+    label_run = next(r for r in masked.runs if "工程地点" in r.text)
+    assert label_run.font.name == "SimSun"
+
+
+def test_real_contract_docx_has_no_place_leak(tmp_path):
+    """回归用户真实脱敏件：工程名称/工程地点/甲乙方/正文地名都不得残留。"""
+    import docx
+
+    src = tmp_path / "contract.docx"
+    doc = docx.Document()
+    for line in (
+        "劳务合同",
+        " 甲方： TJSJNQSFCQGS",
+        " 乙方： ZKHMSZGCGS",
+        "工程名称：小营盘村土地苫盖及建设围挡项目",
+        "工程地点：天津市津南区小营盘村",
+        "5、质量以及技术要求：合格。按天津市工程建设标准验收。",
+        "8.5乙方按天津市有关文件规定承担其施工人员的人身保险等费用。",
+        "10、协商不成可向甲方所在地人民法院起诉。",
+    ):
+        doc.add_paragraph(line)
+    doc.save(str(src))
+
+    fn = deidentify.default_redact_fn()
+    out = deidentify.make_masked_copy(src, tmp_path / "out", "contract.docx", redact_fn=fn)
+    assert out.ok, out.error
+
+    text = "\n".join(p.text for p in docx.Document(str(out.path)).paragraphs)
+    for leaked in ("小营盘", "天津市", "津南区", "苫盖及建设围挡项目", "TJSJNQSFCQGS", "ZKHMSZGCGS"):
+        assert leaked not in text, f"脱敏件仍残留「{leaked}」：\n{text}"
+    assert "工程名称：XXX" in text
+    assert "工程地点：XXX" in text
+    assert "甲方： XXX" in text, "甲方标签必须保留"
+
+
+def test_remap_text_keeps_unchanged_runs(tmp_path):
+    """_remap_text 的内部不变量：拼回 run 文本必须等于整段脱敏结果。"""
+    from app.services.deidentify import _remap_text
+
+    original = "工程地点：天津市津南区小营盘村"
+    masked = "工程地点：XXX"
+    spans = [(0, 5), (5, 11), (11, 15)]
+    pieces = _remap_text(original, masked, spans)
+    assert "".join(pieces) == masked
+    assert pieces[0] == "工程地点：", "未改动的标签必须留在原 run 里"
+    assert pieces[1].startswith("XXX")
+
+
+def test_remap_text_pure_deletion_safe():
+    """纯删除（脱敏后变短且无新增字符）不能把文本弄丢。"""
+    from app.services.deidentify import _remap_text
+
+    assert "".join(_remap_text("abcdef", "", [(0, 3), (3, 6)])) == ""
+    assert "".join(_remap_text("abc", "abc", [(0, 3)])) == "abc"

@@ -8,9 +8,13 @@
   因此身份证（优先级 10）不会被银行卡规则（50）截断。
 * 两种替换方式：
   - **占位符型（默认）**：``[身份证#1]``，同一原文串全文复用同一序号。
-  - **化名型（规则标题第四段写 company / person）**：按拼音首字母生成化名，
-    ``华南公司`` → ``HNGS``、``张三`` → ``ZS``；首字母相同的不同名称自动加
-    ``_A`` / ``_B`` 区分（``HNGS_A``、``HNGS_B``）。见 ``app.services.pinyin``。
+  - **化名型（规则标题第四段）**：
+    - ``company`` / ``person``：按拼音首字母生成化名，``华南公司`` → ``HNGS``、
+      ``张三`` → ``ZS``；首字母相同的不同名称自动加 ``_A`` / ``_B`` 区分。
+      见 ``app.services.pinyin``。
+    - ``xxx``：地名、项目名称、当事人本体一律替换为 ``XXX``（不保留首字母）。
+* 规则标题第五段给出「上下文标签」（如 ``甲方,乙方``）时，标签原样保留，
+  只替换名称本体：``甲方：天津某公司`` → ``甲方：XXX``。
 * 替换记录只保存截断后的原文片段（20 字），不额外扩大敏感信息落点。
 """
 
@@ -23,6 +27,7 @@ from app.services import pinyin
 from app.services.redact_rules import (
     ALIAS_COMPANY,
     ALIAS_PERSON,
+    ALIAS_XXX,
     RedactRule,
     RuleParseResult,
     load_rules,
@@ -31,6 +36,50 @@ from app.services.redact_rules import (
 
 MAX_SNIPPET = 20
 MASK_CHAR = "█"
+# 半静态信息（地名、项目名、当事人）统一替换成的字符串。
+# 为什么固定写 XXX 而不是拼音首字母：地名首字母（小营盘 → XYP）本身就是可识别信息。
+XXX_TOKEN = "XXX"
+# 标签与名称之间可能出现的分隔符（「甲方：」「乙　方（章）：」「工程名称:」）
+_LABEL_SEPARATORS = " \t\u3000:：、（(）)【】[]#·-—"
+# 正则按词边界整段捕获时顺带吞进的停顿符/标点，替换时必须原样留在正文里。
+_NAME_STOPFIX = " \t\u3000，,。；;、：:！!？?（）()《》<>\"'“”‘’…—·"
+# 名称前面可以原样保留的角色词/虚词。正则从左到右扫描时，为了让 `{2,3}?` 凑够字数，
+# 会把「被告」「按」这类词一起吞进匹配；这里把它们切出来、替换时原样留在正文里，
+# 避免出现「被XXX」「XXX工程建设标准」这种读不通的句子。按长度从长到短匹配。
+ALIAS_KEEP_PREFIXES: tuple[str, ...] = (
+    "申请执行人",
+    "被执行人",
+    "委托代理人",
+    "被上诉人",
+    "被申请人",
+    "第三人",
+    "上诉人",
+    "申请人",
+    "被告人",
+    "原告",
+    "被告",
+    "原告",
+    "甲方",
+    "乙方",
+    "当事人",
+    "代理人",
+    "诉",
+    "按",
+    "在",
+    "由",
+    "赴",
+    "驻",
+    "至",
+    "经",
+    "向",
+    "自",
+    "于",
+    "和",
+    "与",
+    "及",
+    "对",
+    "的",
+)
 # 理论上不可能重复这么多次；只为防止死循环
 _MAX_ALIAS_PROBE = 200
 
@@ -101,6 +150,10 @@ class _AliasNamer:
     先按 base（首字母串）分组；**首字母相同的不同名称全部加后缀**：
     ``HNGS_A``、``HNGS_B``…；只有一个名称时用 ``HNGS`` 本身，不凭空加 ``_A``。
 
+    ``alias == xxx`` 的规则（地名、项目名称、当事人）不做首字母化名，
+    名称本体一律替换成 ``XXX``；不同实体共用同一个 ``XXX`` 是刻意的——
+    地名/项目名的首字母本身就足以定位到原实体，保留区分反而泄漏信息。
+
     公司名正则为了让「北京华夏达建筑工程有限公司」整体命中，会把前面的
     角色词与动词一起吞进来（``被告北京华夏达…``、``诉华南公司``）。
     这里负责把这段前缀切出来、**替换时原样保留**，只把名称本体换成化名。
@@ -113,19 +166,69 @@ class _AliasNamer:
         self.assigned: dict[str, str] = {}  # 原文 → 最终化名
         self.prefixes: dict[str, str] = {}  # 原文 → 需要原样保留的前缀
 
-    def split(self, value: str) -> tuple[str, str]:
-        """把一次匹配拆成「原样保留的前缀」和「名称本体」。"""
+    def split(self, value: str) -> tuple[str, str, str]:
+        """把一次匹配拆成「原样保留的前缀/标签」「名称本体」「原样保留的后缀」。
+
+        第三段（后缀）只对 ``xxx`` 型有意义：地名/工程名正则按词边界整段捕获，
+        会把紧跟的「。」「，」一起吞进匹配。不把它留下，就会出现「驻XXX。」式残句。
+        """
+        if self.rule.alias == ALIAS_XXX:
+            return self._split_label(value)
         if self.rule.alias == ALIAS_COMPANY:
             body = pinyin.trim_name_head(value)
             prefix = value[: len(value) - len(body)] if body else value
-            return prefix, body
+            return prefix, body, ""
         # 人名：只保留角色词与分隔符，如「原告：」「被告 」
         body = pinyin.last_name_person(value)
         prefix = value[: len(value) - len(body)] if body else value
-        return prefix, body
+        return prefix, body, ""
+
+    def _split_label(self, value: str) -> tuple[str, str, str]:
+        """按第五段标签切前缀：``甲方：天津某公司`` → ``("甲方：", "天津某公司", "")``。
+
+        标签按长度从长到短匹配，标签与名称之间的冒号/空格/括号算进前缀，
+        这样「甲方（章）：」「工程名称：」「工程地点：」都能原样保留。
+        没有标签时，只剥掉首尾的停顿符/标点。
+        """
+        raw = value or ""
+        text = raw.lstrip()
+        lead = raw[: len(raw) - len(text)]
+
+        def finish(head: str, rest: str) -> tuple[str, str, str]:
+            body = rest.strip(_NAME_STOPFIX)
+            if not body:
+                return lead + head + rest, "", ""
+            start = rest.index(body)
+            end = start + len(body)
+            return lead + head + rest[:start], body, rest[end:]
+
+        for label in self.rule.labels:
+            if not text.startswith(label):
+                continue
+            rest = text[len(label) :]
+            # 标签后面的分隔符（：、空格、（章））原样保留
+            body = rest.strip(_NAME_STOPFIX)
+            if not body:
+                return lead + text, "", ""
+            start = rest.index(body)
+            return lead + text[: len(label)] + rest[:start], body, rest[start + len(body) :]
+
+        # 没有配置标签的规则（地名/公司名）：公司名正则会把「被告」「诉」这类角色词吞进匹配，
+        # 必须切出来原样保留。候选前缀按长度从长到短，只把**整个**角色词/动词留在前面。
+        for prefix in ALIAS_KEEP_PREFIXES:
+            if text.startswith(prefix) and len(text) > len(prefix):
+                rest = text[len(prefix) :]
+                body = rest.strip(_NAME_STOPFIX)
+                if not body:
+                    continue
+                start = rest.index(body)
+                return lead + prefix + rest[:start], body, rest[start + len(body) :]
+        return finish("", text)
 
     def _base_of(self, value: str) -> str:
-        _prefix, body = self.split(value)
+        _prefix, body, _tail = self.split(value)
+        if self.rule.alias == ALIAS_XXX:
+            return XXX_TOKEN
         if self.rule.alias == ALIAS_COMPANY:
             return pinyin.company_code(body)
         return pinyin.person_code(body)
@@ -139,21 +242,30 @@ class _AliasNamer:
         return True
 
     def finalize(self) -> None:
-        """根据分组结果确定每个原文片段的化名。"""
+        """根据分组结果确定每个原文片段的化名。
+
+        ``xxx`` 型不分组去重——所有名称本体共用 ``XXX``，任何 ``_A/_B`` 后缀
+        都会重新引入「这是第几个不同实体」的可识别信息。
+        """
+        if self.rule.alias == ALIAS_XXX:
+            for value in self.bases:
+                self.assigned[value] = XXX_TOKEN
+                prefix, _body, _tail = self.split(value)
+                self.prefixes[value] = prefix
+            return
         for base, members in self.groups.items():
             for idx, value in enumerate(members):
                 code = base if len(members) == 1 else f"{base}_{_suffix(idx)}"
                 self.assigned[value] = code
-                prefix, _body = self.split(value)
+                prefix, _body, _tail = self.split(value)
                 self.prefixes[value] = prefix
 
     def render(self, value: str) -> str:
-        """替换文本：前缀原样保留 + 化名。"""
+        """替换文本：前缀原样保留 + 化名 + 后缀原样保留。"""
         code = self.assigned.get(value) or self.fallback_code(value)
-        prefix = self.prefixes.get(value)
-        if prefix is None:
-            prefix = self.split(value)[0]
-        return f"{prefix}{code}"
+        prefix, _body, tail = self.split(value)
+        prefix = self.prefixes.get(value, prefix)
+        return f"{prefix}{code}{tail}"
 
     def fallback_code(self, value: str) -> str:
         """未走到 finalize 时的兜底化名（理论上不会用到）。"""
@@ -207,7 +319,11 @@ def redact_text(text: str, rules: tuple[RedactRule, ...]) -> RedactResult:
             # 落进数据库和页面，与「原文用完即弃」的红线冲突。
             rendered = namer.render(value)
             code = namer.assigned.get(value) or namer.fallback_code(value)
-            key = (rule.kind, value)
+            # xxx 型没有去重概念（全部同名），记录按命中逐条留痕，报告里才能看出
+            # 「这份材料脱了几处地名」；company/person 仍按原文去重。
+            key: tuple = (rule.kind, value)
+            if rule.alias == ALIAS_XXX:
+                key = (rule.kind, value, match.start())
             if key not in placeholder_by_value:
                 placeholder_by_value[key] = code
                 items.append(

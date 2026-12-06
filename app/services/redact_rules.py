@@ -2,13 +2,14 @@
 
 规则文档是 Markdown（``data/redaction_rules.md``），由后台人工编辑。格式见文件内的「编辑说明」：
 
-    ## 规则名称 | 占位符类型 | 优先级
+    ## 规则名称 | 占位符类型 | 优先级 | 化名方式 | 上下文标签
     ```regex
     正则表达式
     ```
     说明文字
 
-本模块只做「解析 / 校验 / 读 / 写」，不碰数据库与网络，可离线单测。
+后两段可选：第四段「化名方式」决定替换形态，第五段「上下文标签」列出必须原样保留的前缀
+（如「甲方：」）。本模块只做「解析 / 校验 / 读 / 写」，不碰数据库与网络，可离线单测。
 """
 
 from __future__ import annotations
@@ -25,20 +26,50 @@ FENCE_RE = re.compile(r"^(?P<fence>`{3,}|~{3,})\s*(?P<lang>[\w-]*)\s*$")
 INTRO_MARKER = "## 规则列表"
 MAX_RULES = 200
 
-# 规则标题必须写成「名称 | 类型 | 优先级」三段，可选第四段「化名方式」；
-# 不满足的二级标题（如「## 编辑说明」）视为普通说明段落，不报错也不跳过告警。
-RULE_HEADING_RE = re.compile(r"^##\s+[^|]+?\|[^|]+?\|[^|]+?(?:\|[^|]+?)?\s*$")
+# 规则标题必须写成「名称 | 类型 | 优先级」三段，可选第四段「化名方式」、
+# 可选第五段「上下文标签」；不满足的二级标题（如「## 编辑说明」）视为普通说明段落，
+# 不报错也不跳过告警。
+RULE_HEADING_RE = re.compile(r"^##\s+[^|]+?\|[^|]+?\|[^|]+?(?:\|[^|]*?){0,2}\s*$")
 # 语法示例所在的代码块语言标记，解析时整体忽略
 EXAMPLE_LANGS = {"", "text", "plain", "plaintext", "markdown", "md"}
 
-# 化名型规则类型：名称 → 拼音首字母（公司名去法定后缀、人名保留全名首字母）。
+# 化名型规则类型：名称 → 拼音首字母（公司名去法定后缀、人名保留全名首字母），
+# 或统一替换为 ``XXX``（地名、项目名称等没有可靠拼音区分度的实体）。
 # 值会写进规则标题的第四段：``## 公司名称 | 公司 | 25 | company``。
 ALIAS_COMPANY = "company"
 ALIAS_PERSON = "person"
+# 「小营盘」的拼音首字母是 XYP —— 保留首字母等于把地名泄露出去，因此地名/项目名一律 XXX。
+ALIAS_XXX = "xxx"
 ALIAS_STYLES: dict[str, str] = {
     ALIAS_COMPANY: "公司：去掉组织形式后缀后取拼音首字母（华南公司 → HNGS）",
     ALIAS_PERSON: "人名：取全名拼音首字母（张三 → ZS）",
+    ALIAS_XXX: "统一替换为 XXX（地名、项目名称、当事人名称）",
 }
+
+# 第五段「上下文标签」：匹配串开头的标签原样保留，只替换名称本体。
+# 例：``(甲方|乙方)[：:]…`` 配标签 ``甲方,乙方``，则「甲方：天津某公司」→「甲方：XXX」，
+# 而不是把「甲方」也一起算进化名（早期自定义 ID 形如 TJSJNQSFCQGS 就是这么来的）。
+DEFAULT_CONTEXT_LABEL = "标签"
+MAX_LABELS = 40
+MAX_LABEL_LEN = 12
+
+
+def parse_context_labels(text: str) -> tuple[str, ...]:
+    """解析标题第五段：``甲方,乙方`` → ``("甲方", "乙方")``。
+
+    中英文逗号都当分隔符；空串表示「没有标签」；单个标签超过 12 字视为写错。
+    """
+    raw = (text or "").replace("，", ",").strip()
+    labels: list[str] = []
+    for part in raw.split(","):
+        label = part.strip()
+        if not label:
+            continue
+        if len(label) > MAX_LABEL_LEN or len(labels) >= MAX_LABELS:
+            continue
+        labels.append(label)
+    # 长标签优先，避免「甲方」吃掉本该由「原甲方」命中的前缀
+    return tuple(sorted(set(labels), key=lambda s: (-len(s), s)))
 
 
 @dataclass(frozen=True)
@@ -55,6 +86,8 @@ class RedactRule:
     # 化名型规则：命中的原文按「拼音首字母」生成化名（华南公司 → HNGS），
     # 而不是 ``[类型#序号]`` 占位符。取值见 ALIAS_STYLES。
     alias: str = ""
+    # 规则标题第五段：匹配串开头必须原样保留的上下文标签（如「甲方：」）。
+    labels: tuple[str, ...] = ()
     compiled: re.Pattern[str] = field(default=None, repr=False, compare=False)  # type: ignore[assignment]
 
 
@@ -66,11 +99,11 @@ class RuleParseResult:
     errors: tuple[str, ...]
 
 
-def _parse_header(body: str) -> tuple[str, str, str, str]:
+def _parse_header(body: str) -> tuple[str, str, str, str, str]:
     parts = [p.strip() for p in body.split("|")]
-    while len(parts) < 4:
+    while len(parts) < 5:
         parts.append("")
-    return parts[0], parts[1], parts[2], parts[3]
+    return parts[0], parts[1], parts[2], parts[3], parts[4]
 
 
 def parse_rules(markdown: str) -> RuleParseResult:
@@ -103,7 +136,9 @@ def parse_rules(markdown: str) -> RuleParseResult:
             i += 1
             continue
 
-        name, kind, prio_txt, alias_txt = _parse_header(HEADING_RE.match(line).group("body"))
+        name, kind, prio_txt, alias_txt, label_txt = _parse_header(
+            HEADING_RE.match(line).group("body")
+        )
         head_line = i + 1
         i += 1
 
@@ -178,10 +213,12 @@ def parse_rules(markdown: str) -> RuleParseResult:
             continue
 
         prev = seen_kinds.get(kind)
-        if prev is not None:
+        # xxx 型规则共用同一个占位符「XXX」，多条规则共用一个类型是刻意的
+        # （地名拆成省级/市级/区县级三条，报告里都归到「地名」下），不提示重名。
+        if prev is not None and alias != ALIAS_XXX:
             errors.append(f"第 {head_line} 行：占位符类型「{kind}」与规则「{prev}」重名，仍会生效但占位符序号共用")
         else:
-            seen_kinds[kind] = name
+            seen_kinds.setdefault(kind, name)
 
         if len(rules) >= MAX_RULES:
             errors.append(f"第 {head_line} 行：规则数量超过 {MAX_RULES} 条上限，余下规则忽略")
@@ -194,6 +231,7 @@ def parse_rules(markdown: str) -> RuleParseResult:
                 pattern=pattern,
                 priority=priority,
                 alias=alias,
+                labels=parse_context_labels(label_txt),
                 note=" ".join(note_lines)[:300],
                 line=head_line,
                 compiled=compiled,

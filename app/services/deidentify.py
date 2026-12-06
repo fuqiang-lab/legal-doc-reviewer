@@ -84,14 +84,57 @@ def _target(base: Path, filename: str) -> Path:
     return base / masked_name(filename)
 
 
+def _remap_text(original: str, masked: str, spans: list[tuple[int, int]]) -> list[str]:
+    """把替换后的整段文本按「未被改动的区间」映射回原来的每个 run。
+
+    ``spans`` 是每个 run 的 ``[start, end)`` 字符区间。做法：先找出 ``original`` 与
+    ``masked`` 的公共片段（``difflib.SequenceMatcher``），未改动的部分逐字写回它原本所在的 run；
+    被替换出来的新字符写进它左侧那段原文起点所在的 run。这样样式跟着内容走，
+    不会因为一个词被替换就把整段文字变成首段样式。
+
+    结果保证 ``"".join(结果) == masked``（docx 里 run 文本拼起来就是段落文本）。
+    """
+    import difflib
+
+    out = ["" for _ in spans]
+
+    def owner(position: int) -> int:
+        """原文第 ``position`` 个字符属于哪个 run（越界则落到最后一个 run）。"""
+        for idx, (start, end) in enumerate(spans):
+            if start <= position < end:
+                return idx
+        return len(spans) - 1
+
+    matcher = difflib.SequenceMatcher(None, original, masked, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            # 未改动区间：按 run 边界切开，各写各的，样式不串
+            cursor = i1
+            while cursor < i2:
+                idx = owner(cursor)
+                _start, end = spans[idx]
+                chunk_end = min(end, i2)
+                out[idx] += original[cursor:chunk_end]
+                cursor = chunk_end
+            continue
+        # 新增/替换的文本写进「原文这段的起点所属 run」；纯删除不写任何字符
+        if j2 > j1:
+            target = owner(min(i1, max(len(original) - 1, 0)))
+            out[target] += masked[j1:j2]
+
+    return out
+
+
 # --------------------------------------------------------------------------- #
 # 各格式
 # --------------------------------------------------------------------------- #
 def _mask_docx(src: Path, dst: Path, redact_fn: RedactFn) -> DeidentifyOutcome:
     """逐段落、逐表格单元格替换后另存为新 docx，原文件不动。
 
-    docx 的 run 级结构会被破坏（一个句子可能被拆成多个 run），但**内容正确性**
-    优先于格式：本副本是交给云端模型的输入，不是对外发布的正式文书。
+    **保留 run 级格式**：段落文本由一个或多个 run 拼成（「工程地点：」是一段、
+    「天津市津南」是另一段），早期版本把整段塞进第一个 run，字号字体全丢。
+    这里按字符偏移把替换后的文本映射回原 run——替换串的第一个字符继承被替换位置
+    那个 run 的样式，保证脱敏件仍是可直接使用的正式文书。
     """
     try:
         import docx
@@ -109,20 +152,40 @@ def _mask_docx(src: Path, dst: Path, redact_fn: RedactFn) -> DeidentifyOutcome:
 
     def rewrite(paragraph) -> None:
         nonlocal replaced
-        original = paragraph.text or ""
+        runs = paragraph.runs
+        if not runs:
+            original = paragraph.text or ""
+            if not original.strip():
+                return
+            masked, count = redact_fn(original)
+            if masked == original:
+                return
+            replaced += count
+            paragraph.add_run(masked)
+            return
+
+        spans: list[tuple[int, int]] = []
+        offset = 0
+        for run in runs:
+            text = run.text or ""
+            spans.append((offset, offset + len(text)))
+            offset += len(text)
+        original = "".join(run.text or "" for run in runs)
         if not original.strip():
             return
         masked, count = redact_fn(original)
         if masked == original:
             return
         replaced += count
-        # 清空原有 run 后写回整段：只丢字符级样式，不丢内容
-        for run in list(paragraph.runs):
-            run.text = ""
-        if paragraph.runs:
-            paragraph.runs[0].text = masked
-        else:
-            paragraph.add_run(masked)
+
+        # 用 difflib 找出原文哪些区间未被改动，把未改动区间与新文本逐字对齐写回各自的 run，
+        # 被替换的区间改写进它起点所在的 run，其余 run 里的旧文字清空。
+        pieces = _remap_text(original, masked, spans)
+        for run, text in zip(runs, pieces):
+            if (run.text or "") != text:
+                run.text = text
+        if not any(run.text for run in runs):
+            runs[0].text = masked
 
     try:
         # 正文段落
