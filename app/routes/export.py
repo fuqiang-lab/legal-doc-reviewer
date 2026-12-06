@@ -18,6 +18,7 @@ from app import models, settings
 from app.database import get_session
 from app.routes import web
 from app.services import deidentify
+from app.services import stance as stance_mod
 
 router = APIRouter(prefix="/export")
 
@@ -44,6 +45,8 @@ def _task_payload(task: models.Task) -> dict:
         "finished_at": _iso(task.finished_at),
         "error": task.error,
         "note": task.note,
+        "stance": stance_mod.normalize_stance(getattr(task, "stance", None)),
+        "stance_label": stance_mod.stance_label(getattr(task, "stance", None)),
         "llm_model": task.llm_model,
         "tokens_used": task.tokens_used,
         "redaction_count": task.redaction_count,
@@ -116,12 +119,15 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
             zf.writestr("tasks.json", json.dumps(manifest, ensure_ascii=False, indent=2))
 
             for task in tasks:
+                stance_label = stance_mod.stance_label(getattr(task, "stance", None))
                 for report in task.reports:
                     title = STAGE_TITLES.get(report.stage, report.stage)
                     safe_title = title.replace("、", "_").replace(" ", "_")
                     zf.writestr(
                         f"reports/task_{task.id}_{report.stage}_{safe_title}.md",
-                        f"# 任务 #{task.id}　{task.title}\n\n## {title}\n\n{report.markdown}\n",
+                        f"# 任务 #{task.id}　{task.title}\n\n"
+                        f"- 分析立场：{stance_label}\n\n"
+                        f"## {title}\n\n{report.markdown}\n",
                     )
                 for att in task.attachments:
                     if not att.stored_path:
@@ -292,8 +298,9 @@ def build_masked_zip(task_id: int) -> tuple[bytes | None, list[str]]:
             "",
             "本次导出的是**脱敏后的附件副本**，用于提交给云端模型 / 在线 Agent 继续处理。",
             "脱敏口径：身份证、手机号、银行卡等替换为 [类型#序号] 占位符；",
-            "人名、公司名替换为拼音首字母化名（张三 → ZS、华南公司 → HNGS，首字母相同加 _A/_B）。",
-            "注意：化名只保留首字母，脱敏件**仍属敏感信息**，请勿公开发布；图片无法自动脱敏。",
+            "人名替换为拼音首字母化名（张三 → ZS，首字母相同加 _A/_B）；",
+            "地名、项目名称、公司名与当事人名称统一替换为 XXX（不保留拼音首字母），字段标签（甲方/工程地点…）保留。",
+            "注意：脱敏件**仍属敏感信息**，请勿公开发布；图片无法自动脱敏。",
         ]
         if missing:
             notice.append("")
@@ -322,7 +329,13 @@ def export_single_report(task_id: int, stage: str) -> Response:
         report = next((r for r in task.reports if r.stage == stage), None)
         if report is None:
             return Response("报告不存在", status_code=404, media_type="text/plain; charset=utf-8")
-        body = f"# 任务 #{task.id} {task.title}\n\n## {STAGE_TITLES.get(stage, stage)}\n\n{report.markdown}\n"
+        # 单阶段导出也要带立场：脱离系统单独传阅时，读者必须知道这份思路是站在哪边的。
+        label = stance_mod.stance_label(getattr(task, "stance", None))
+        body = (
+            f"# 任务 #{task.id} {task.title}\n\n"
+            f"- 分析立场：{label}\n\n"
+            f"## {STAGE_TITLES.get(stage, stage)}\n\n{report.markdown}\n"
+        )
     finally:
         session.close()
     return Response(
@@ -357,6 +370,8 @@ def _load_task_bundle(task_id: int):
             "finished_at": task.finished_at,
             "llm_model": task.llm_model,
             "tokens_used": task.tokens_used,
+            "stance": stance_mod.normalize_stance(getattr(task, "stance", None)),
+            "stance_label": stance_mod.stance_label(getattr(task, "stance", None)),
             "attachments": [(a.filename, a.extract_status, a.extract_error) for a in task.attachments],
         }
         reports = [(stage, report.markdown or "") for stage, report in ordered]
@@ -376,6 +391,7 @@ def _build_combined_markdown(task: dict, reports: list[tuple[str, str]]) -> str:
         f"# {task['title']}",
         "",
         f"- 任务编号：#{task['id']}",
+        f"- 分析立场：{task.get('stance_label') or stance_mod.stance_label(task.get('stance'))}",
         f"- 提交时间：{task['created_at'].strftime('%Y-%m-%d %H:%M:%S') if task['created_at'] else '—'}",
         f"- 完成时间：{task['finished_at'].strftime('%Y-%m-%d %H:%M:%S') if task['finished_at'] else '—'}",
         f"- 使用模型：{task['llm_model'] or '—'}",
@@ -423,6 +439,8 @@ def _build_combined_docx(task: dict, reports: list[tuple[str, str]]) -> bytes:
     meta = document.add_paragraph()
     meta.add_run("任务编号：").bold = True
     meta.add_run(f"#{task['id']}　")
+    meta.add_run("分析立场：").bold = True
+    meta.add_run(f"{task.get('stance_label') or stance_mod.stance_label(task.get('stance'))}　")
     meta.add_run("使用模型：").bold = True
     meta.add_run(f"{task['llm_model'] or '—'}　")
     meta.add_run("完成时间：").bold = True

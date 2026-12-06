@@ -56,6 +56,17 @@ MODEL_RUNTIME_LOCAL = "local"
 MODEL_RUNTIME_CLOUD = "cloud"
 MODEL_RUNTIME_TYPES = (MODEL_RUNTIME_LOCAL, MODEL_RUNTIME_CLOUD)
 
+# 分析立场：用户在提交页选择，三个阶段都按它展开（常量与语义见 services/stance.py）。
+# 这里只做转发，避免 routes / services 两处各写一份字面量导致拼错。
+from app.services.stance import (  # noqa: E402  (放在常量区末尾，导入顺序无关)
+    STANCE_BOTH,
+    STANCE_DEFAULT,
+    STANCE_LABELS,
+    STANCE_PARTY_A,
+    STANCE_PARTY_B,
+    STANCES,
+)
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -89,6 +100,11 @@ class Task(Base):
     redaction_count: Mapped[int] = mapped_column(Integer, default=0)
     client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 分析立场（甲方 / 乙方 / 双方分别分析）。新增列带 NOT NULL DEFAULT 'both'，
+    # 迁移前的老行会被补成 both（见 database.MIGRATIONS v5）。
+    stance: Mapped[str] = mapped_column(
+        String(20), default=STANCE_DEFAULT, server_default=STANCE_DEFAULT, nullable=False
+    )
 
     # ---- 处理进度（详情页轮询用） ----
     progress_mode: Mapped[str] = mapped_column(String(20), default=PROGRESS_QUEUED)

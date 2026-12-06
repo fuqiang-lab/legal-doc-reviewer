@@ -12,6 +12,36 @@
     <input type="text" name="title" maxlength="200" placeholder="留空则自动命名为「分析任务 #编号」">
   </label>
 
+  {# 立场决定后续三个阶段怎么展开：应诉思路、法规取舍都以它为准。
+     用单选框而非下拉：三个选项要各自带一句说明，下拉里放不下。 #}
+  <fieldset class="field stance-field" id="stance-field">
+    <legend>分析立场</legend>
+    <p class="stance-hint">
+      案情分析、法规整理、应诉思路都会<strong>按所选立场展开</strong>：
+      站在甲方的角度，就只写甲方的主张与风险，反之亦然。
+    </p>
+    {% for value, label in stances %}
+    <label class="stance-option">
+      <input type="radio" name="stance" value="{{ value }}"
+             {% if value == default_stance %}checked{% endif %}>
+      <span class="stance-body">
+        <strong>{{ label }}</strong>
+        {% if value == 'party_a' %}
+        <span class="stance-desc">站在甲方一侧：抗辩要点、举证方向、风险都只对甲方作答；对甲方不利的法条同样列出并给出应对。</span>
+        {% elif value == 'party_b' %}
+        <span class="stance-desc">站在乙方一侧：抗辩要点、举证方向、风险都只对乙方作答；对乙方不利的法条同样列出并给出应对。</span>
+        {% else %}
+        <span class="stance-desc">甲乙双方各出一套思路并分开列出，同一争点上双方怎么打能对上；信息最全，报告篇幅也最长。</span>
+        {% endif %}
+      </span>
+    </label>
+    {% endfor %}
+    <p class="stance-hint muted small">
+      材料里没有「甲方 / 乙方」字样时（如起诉状写的是原告、被告），由模型按最先主张或委托的一方认定为甲方，
+      并在第一阶段的「立场对应」里说明；提交后<strong>不能再改</strong>，需要换立场请重新提交。
+    </p>
+  </fieldset>
+
   <div class="dropzone" id="dropzone">
     <p class="dz-main">把文件拖到这里，或 <label class="linklike" for="files" id="pick-label">点击选择</label></p>
     <p class="dz-hint">
@@ -28,7 +58,8 @@
     <strong>使用前请知晓：</strong>
     <ul>
       <li>文件会在送入大模型<strong>之前</strong>做规则脱敏：身份证号、手机号、银行卡号、统一社会信用代码、车牌号、邮箱、详细地址会被替换成 <code>[身份证#1]</code> 这类占位符。</li>
-      <li><strong>人名与公司名按拼音首字母替换</strong>：张三 → <code>ZS</code>、华南公司 → <code>HNGS</code>；首字母相同的不同主体追加 <code>_A</code> / <code>_B</code> 区分（<code>HNGS_A</code>、<code>HNGS_B</code>）。角色词（原告、被告）保留，句子结构不变。</li>
+      <li><strong>人名按拼音首字母替换</strong>：张三 → <code>ZS</code>；首字母相同的不同人追加 <code>_A</code> / <code>_B</code> 区分（<code>ZS_A</code>、<code>ZS_B</code>）。角色词（原告、被告）保留，句子结构不变。</li>
+      <li><strong>地名、项目/工程名称、公司名与当事人名称统一替换为 <code>XXX</code></strong>（如「工程地点：天津市津南区小营盘村」→「工程地点：<code>XXX</code>」）。<strong>不保留拼音首字母</strong>——地名首字母（<code>XYP</code>）本身就足以定位。标签（甲方、乙方、工程名称）原样保留。</li>
       <li>规则脱敏不能替代人工审核，敏感程度高的文件请谨慎提交。</li>
       <li>扫描版 PDF 无文字层、纯文本模型也无法分析图片，这类附件会在结果页明确标注「未参与分析」。</li>
     </ul>
@@ -42,7 +73,7 @@
   <ol class="process">
     <li><b>抽取</b>：docx / pdf 解析文字，图片交给多模态模型</li>
     <li><b>脱敏</b>：规则替换敏感结构化信息（入库前完成）</li>
-    <li><b>分析</b>：案情摘要 → 法规整理 → 应诉思路，三段报告</li>
+    <li><b>分析</b>：案情摘要 → 法规整理 → 应诉思路，三段报告都按所选立场展开</li>
   </ol>
   <p class="muted">任务按提交顺序排队，并发数由后台配置决定。</p>
 </aside>
@@ -178,9 +209,12 @@
 
     // 原生表单提交只会带上 input.files 里由用户选择的 File；
     // 追加/删除后需要重组的文件程序写不进 input.files，因此用 FormData 手工构造。
+    const stance = form.querySelector('input[name="stance"]:checked');
+
     const fd = new FormData();
     fd.append('csrf_token', csrfInput.value);
     fd.append('title', titleInput.value);
+    fd.append('stance', stance ? stance.value : '');
     selected.forEach(function (f) { fd.append('files', f, f.name); });
 
     btn.disabled = true;

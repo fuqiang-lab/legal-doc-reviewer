@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app import models
 from app.database import get_session
 from app.routes import web
+from app.services import stance as stance_mod
 from app.services.pipeline import build_warnings_block
 from app.services.queue_worker import get_worker
 
@@ -144,6 +145,7 @@ def list_results(request: Request, status: str = "") -> HTMLResponse:
                 "title": t.title,
                 "status": t.status,
                 "note": t.note,
+                "stance": stance_mod.normalize_stance(getattr(t, "stance", None)),
                 "redaction_count": t.redaction_count,
                 "created_at": t.created_at,
                 "duration": _duration(t),
@@ -169,6 +171,7 @@ def list_results(request: Request, status: str = "") -> HTMLResponse:
         tasks=rows,
         status_text=STATUS_TEXT,
         extract_text=EXTRACT_TEXT,
+        stance_labels=stance_mod.STANCE_LABELS,
         status_filter=status,
     )
 
@@ -248,6 +251,8 @@ def result_detail(request: Request, task_id: int):
         stage_views=stage_views,
         status_text=STATUS_TEXT,
         extract_text=EXTRACT_TEXT,
+        stance=stance_mod.normalize_stance(getattr(task, "stance", None)),
+        stance_labels=stance_mod.STANCE_LABELS,
         progress=progress,
         finished_stages=finished_stages,
     )

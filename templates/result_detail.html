@@ -47,6 +47,7 @@
 <div class="card">
   <div class="meta-grid">
     <div><span class="muted">状态</span><span class="badge badge-{{ task.status }}" id="meta-status">{{ status_text[task.status] }}</span></div>
+    <div><span class="muted">分析立场</span><span class="badge badge-stance-{{ stance }}">{{ stance_labels[stance] }}</span></div>
     <div><span class="muted">提交时间</span>{{ task.created_at | short_dt }}</div>
     <div><span class="muted">开始</span>{{ task.started_at | short_dt }}</div>
     <div><span class="muted">结束</span>{{ task.finished_at | short_dt }}</div>
@@ -86,6 +87,10 @@
 
 <div class="card">
   <h2>附件（{{ attachments|length }}）</h2>
+  <p class="muted small">
+    <strong>本次分析立场：{{ stance_labels[stance] }}</strong>——下面的三阶段报告都按这个立场展开；
+    立场在提交时确定，需要换成另一方请重新提交任务。
+  </p>
   <p class="muted small">
     每个附件都生成了<strong>脱敏副本</strong>（文件名带 <code>.masked</code>），用于提交给云端模型或在线 Agent 继续处理；
     「下载原件」是上传时的原始文件，只能在本地使用。
@@ -160,7 +165,8 @@
     </tbody>
   </table>
   <p class="muted small">
-    仅展示脱敏记录类型与化名声。人名、公司名按设计<strong>已按拼音首字母替换</strong>（张三 → ZS、华南公司 → HNGS；首字母相同追加 _A/_B），角色词保留。
+    仅展示脱敏记录类型与替换结果。人名按设计<strong>已按拼音首字母替换</strong>（张三 → ZS，首字母相同追加 _A/_B）；
+    <strong>地名、项目名称、公司名与当事人名称统一替换为 XXX</strong>（不保留拼音首字母），角色词与字段标签（甲方/工程地点…）保留。
   </p>
 </div>
 {% endif %}

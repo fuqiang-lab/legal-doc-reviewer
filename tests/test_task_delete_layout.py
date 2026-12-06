@@ -374,7 +374,14 @@ def test_css_defines_column_widths():
     # 窄屏必须横向滚动，绝不能退回 table-layout: auto
     # （自动布局下浏览器按最小内容宽度分配，案件名称会被压成一字一行）
     assert "@media (max-width: 1100px)" not in css
-    assert "min-width: 1120px" in css
+    # 表格必须有最小宽度（增删列时数值会变，这里只要求存在且够宽），
+    # 配合 table-layout: fixed 让窄屏走横向滚动而不是压缩列
+    rule = css[css.index(".table-results {") : css.index(".table-results {") + 400]
+    import re
+
+    match = re.search(r"min-width:\s*(\d+)px", rule)
+    assert match, "结果表必须设 min-width"
+    assert int(match.group(1)) >= 1120, "结果表最小宽度不得低于原有布局"
     assert ".table-scroll" in css
 
 

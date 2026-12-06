@@ -24,6 +24,7 @@
   <colgroup>
     <col class="w-id">
     <col class="w-title">
+    <col class="w-stance">
     <col class="w-status">
     <col class="w-attach">
     <col class="w-num">
@@ -35,6 +36,7 @@
     <tr>
       <th>#</th>
       <th>案件名称</th>
+      <th>立场</th>
       <th>状态</th>
       <th>附件</th>
       <th>脱敏</th>
@@ -51,6 +53,7 @@
         <a href="/results/{{ task.id }}" class="title-link" title="{{ task.title }}">{{ task.title }}</a>
         {% if task.note %}<div class="muted small note-clamp" title="{{ task.note }}">{{ task.note }}</div>{% endif %}
       </td>
+      <td><span class="badge badge-stance-{{ task.stance }}">{{ stance_labels[task.stance] }}</span></td>
       <td><span class="badge badge-{{ task.status }}">{{ status_text[task.status] }}</span></td>
       <td class="small">
         {% for att in task.attachments %}

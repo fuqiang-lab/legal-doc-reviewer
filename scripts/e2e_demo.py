@@ -1,4 +1,4 @@
-"""端到端演练：一次跑完 A1–A9，全部离线（假 LLM，不消耗真实 token）。
+"""端到端演练：一次跑完 A1–A11，全部离线（假 LLM，不消耗真实 token）。
 
 用法：
     python scripts/e2e_demo.py
@@ -6,7 +6,7 @@
 行为：
 * 在临时目录里建立独立数据目录（``LDR_DATA_DIR``），不污染真实 ``data/``；
 * 真实走「抽取 → 脱敏 → 入库 → 三阶段 → 导出」链路，只把 LLM 与 .doc 转换器换成假实现；
-* 结尾打印 A1–A9 逐条结果，任一失败退出码为 1。
+* 结尾打印 A1–A11 逐条结果，任一失败退出码为 1。
 """
 
 from __future__ import annotations
@@ -214,9 +214,11 @@ def main() -> int:  # noqa: PLR0915
     attach_dir = TMP_DATA / "uploads"
     files = build_sample_files(attach_dir)
 
-    def new_task(title: str, names: list[str]) -> int:
+    def new_task(title: str, names: list[str], stance: str = "both") -> int:
         s = database.get_session()
-        task = models.Task(title=title, status=models.TASK_PENDING, client_ip="127.0.0.1")
+        task = models.Task(
+            title=title, status=models.TASK_PENDING, client_ip="127.0.0.1", stance=stance
+        )
         s.add(task)
         s.commit()
         for name in names:
@@ -292,6 +294,20 @@ def main() -> int:  # noqa: PLR0915
         and statuses.get("判决书.pdf") == models.EXTRACT_OK
         and statuses.get("证据照片.png") == models.EXTRACT_SKIPPED,
         f"任务状态={final_status}；附件状态={statuses}",
+    )
+
+    # 立场：默认任务按「双方立场分别分析」，三个阶段的提示词都必须带上立场说明
+    stance_blocks = [
+        ("代表甲方" in x and "代表乙方" not in x)
+        or ("代表乙方" in x and "代表甲方" not in x)
+        or ("双方立场分别分析" in x)
+        for x in SENT
+    ]
+    record(
+        "A11",
+        bool(stance_blocks) and all(stance_blocks),
+        f"{len(SENT)} 个请求体都带立场说明={'是' if all(stance_blocks) else '否'}；"
+        f"任务立场={models.STANCE_LABELS.get('both')}",
     )
 
     if soffice:
@@ -470,7 +486,7 @@ def main() -> int:  # noqa: PLR0915
 
     # ---------------------------------------------------------------- 汇总
     section("汇总")
-    order = ["A1", "A2", "A3", "A3(请求体)", "A4", "A5", "A6", "A7", "A8", "A9", "A10"]
+    order = ["A1", "A2", "A3", "A3(请求体)", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11"]
     passed = 0
     for key in order:
         if key not in RESULTS:

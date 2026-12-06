@@ -50,6 +50,7 @@
 | 3 | 后台配提示词、LLM API、模型参数；导出任务记录 | `PromptTemplate` / `LLMSettings` 表 + ZIP 导出 | `routes/admin.py`、`routes/export.py` |
 | 4 | 局域网用户免登录提交；后台按任务记录、不区分用户 | 提交/结果页**无认证**；后台配置页**单口令 + Session** | `middleware/auth.py` |
 | 5 | 结果列表 + 详情 | `/results` 列表、`/results/{id}` 详情 | `routes/results.py` |
+| 6 | 提交时选择分析立场（代表甲方 / 代表乙方 / 双方分别分析），后续分析以此为准 | `Task.stance` + 运行时注入提示词的立场段 + `by_party` 双方视角 | `services/stance.py`、`services/pipeline.py` |
 
 ### 2.1 两条数据通道（模型运行位置决定脱敏，关键红线）
 
@@ -104,6 +105,27 @@
 | 3. 应诉思路 | `strategy` | 抗辩要点、举证方向、风险点 | ✅ |
 
 **反幻觉硬性要求**：`legal_basis` 阶段提示词必须强制「引用须给出法律名称 + 条文号 + 来源；无法确认的必须标注『待核实』」。宁可标注不确定，**绝不允许编造法条**。
+
+#### 分析立场（提交页选择，三个阶段都以它为准）
+
+| 取值 | 页面文案 | 行为 |
+|---|---|---|
+| `party_a` | 代表甲方 | 只写甲方的主张/抗辩/举证/风险；法规说明每条对甲方有利还是不利 |
+| `party_b` | 代表乙方 | 同上，服务对象换成乙方 |
+| `both`（默认） | 双方立场分别分析 | 甲乙各一套思路分开写；法规按「对甲方有利 / 对乙方有利 / 双方均相关」归类 |
+
+- **立场存在 `Task.stance`**，提交时定，提交后不可改；历史任务（迁移前）与非法值一律按 `both`。
+- **运行时拼进 system 提示词**（`services/stance.py` 的 `prompt_block` / `strategy_prompt_block`），
+  **不写回** `prompt_template` 表：后台模板是全局的，立场是每个任务的属性。
+- 双方立场靠结构化字段落地，而不是只写在提示词里：
+  - `legal_basis` 多输出 `by_party: [{law_name, article, favor, note}]`，`favor` 落三档，
+    认不出的归「未标注」而不是丢弃；
+  - `strategy` 多输出 `by_party: {party_a: {...}, party_b: {...}}`；
+  - 报告据此渲染双方对照块。**模型没给这些字段时明说没给**（降级留痕），不静默当成两套思路。
+- 单方立场的报告**不出现**对方的成套思路：用户没选的立场不应混进结论。
+- `summarize` 多输出 `stance_note`（材料没写「甲方/乙方」时，模型如何把原告/被告对应到甲乙方），
+  在报告「立场对应」一栏展示，便于人工校验立场选得对不对。
+- 立场在备注（`Task.note`）、详情页、列表页、`tasks.json`、合并/单阶段导出里都标出。
 
 ### 2.4 图片与扫描件
 
@@ -186,7 +208,7 @@ D:\Coding\legal-doc-reviewer\
 Task            id, title, status(pending/running/done/failed),
                 created_at, started_at, finished_at, error,
                 llm_model, tokens_used, redaction_count,
-                client_ip, note
+                client_ip, note, stance(party_a/party_b/both ← 分析立场)
 Attachment      id, task_id, filename, stored_path, size, mime,
                 extract_status(ok/empty/failed/skipped),
                 extract_error, page_count, char_count,
@@ -223,6 +245,7 @@ Report          id, task_id, stage, raw_json, markdown
 | A8 | 导出 | ZIP 含 `tasks.json` + 报告 md + 附件原件，可正常解压 |
 | A9 | .doc 路径 | 装 LibreOffice 则 `ok`；未装则该附件 `failed` 且任务仍 `done`，详情页有提示 |
 | A10 | 附件脱敏副本 | 每个附件在 `data/attachments/{id}/masked/` 生成 `*.masked.*`；副本内无原始证件号/姓名；`/export/task/{id}/masked` 可打包下载；未能生成的附件在 `masked_error` 与 `脱敏说明.txt` 中列明 |
+| A11 | 分析立场 | 单测：三种立场的提示词都带且只带对应立场段；`both` 报告出现甲乙两套思路，`party_a` 报告不出现乙方思路；提交页有选项、提交值落库、非法值收敛为 `both`；列表/详情/导出都标出立场。`e2e_demo.py` 的 A11 另断言演示任务的每个请求体都带立场说明 |
 
 **A5 / A7 / A9 全部使用可注入的假 LLM 与假转换器**，不消耗真实 token，可离线跑。
 

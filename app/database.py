@@ -121,6 +121,15 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "ALTER TABLE attachment ADD COLUMN masked_error TEXT",
         ),
     ),
+    # v5：提交页选择分析立场（代表甲方 / 代表乙方 / 双方立场分别分析）
+    (
+        5,
+        (
+            # 历史任务补成 both：它们当时的三步报告是中立写的，
+            # 标成任一方都等于谎报当时用的立场，标 explicitly-both 才与内容一致。
+            "ALTER TABLE task ADD COLUMN stance VARCHAR(20) NOT NULL DEFAULT 'both'",
+        ),
+    ),
 )
 
 # v2 附带的数据搬移：把旧的单行 llm_settings 转成一条"默认模型"。

@@ -9,6 +9,7 @@ from app import models
 from app.database import get_session
 from app.routes import web
 from app.services import redact_rules
+from app.services import stance as stance_mod
 from app.services.extract import is_supported
 from app.services.queue_worker import get_worker
 
@@ -19,15 +20,19 @@ MAX_SIZE_MB = 40
 MAX_SIZE = MAX_SIZE_MB * 1024 * 1024
 
 
+def _page_context() -> dict:
+    """提交页（含错误回显）共用的模板参数：立场下拉的选项来自同一个常量。"""
+    return {
+        "max_files": MAX_FILES,
+        "max_size_mb": MAX_SIZE_MB,
+        "stances": [(value, stance_mod.STANCE_LABELS[value]) for value in stance_mod.STANCES],
+        "default_stance": stance_mod.STANCE_DEFAULT,
+    }
+
+
 @router.get("/", response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
-    return web.render(
-        request,
-        "submit.html",
-        active="submit",
-        max_files=MAX_FILES,
-        max_size_mb=MAX_SIZE_MB,
-    )
+    return web.render(request, "submit.html", active="submit", **_page_context())
 
 
 @router.post("/submit")
@@ -35,12 +40,12 @@ async def submit(
     request: Request,
     files: list[UploadFile] = File(default=[]),
     title: str = Form(default=""),
+    stance: str = Form(default=""),
     csrf_token: str = Form(default=""),
 ):
     if not web.check_csrf(request, csrf_token):
         response = web.render(
-            request, "submit.html", status_code=400, active="submit",
-            max_files=MAX_FILES, max_size_mb=MAX_SIZE_MB,
+            request, "submit.html", status_code=400, active="submit", **_page_context()
         )
         web.add_flash(response, "页面已过期，请刷新后重新提交。", "error")
         return response
@@ -49,8 +54,7 @@ async def submit(
     allowed, _remaining = web.submit_limiter.allow(ip)
     if not allowed:
         response = web.render(
-            request, "submit.html", status_code=429, active="submit",
-            max_files=MAX_FILES, max_size_mb=MAX_SIZE_MB,
+            request, "submit.html", status_code=429, active="submit", **_page_context()
         )
         web.add_flash(response, "提交过于频繁，请稍后再试。", "error")
         return response
@@ -73,10 +77,12 @@ async def submit(
 
     session = get_session()
     try:
+        # 立场非法/未提交一律收敛为 both，不因拼错就 500；原值不可读时只在这里兜底。
         task = models.Task(
             title=(title or "").strip()[:200] or "（未命名任务）",
             status=models.TASK_PENDING,
             client_ip=ip,
+            stance=stance_mod.normalize_stance(stance),
         )
         session.add(task)
         session.commit()
@@ -131,5 +137,10 @@ async def submit(
     get_worker().enqueue(task_id)
 
     response = RedirectResponse(url=f"/results/{task_id}", status_code=303)
-    web.add_flash(response, f"已提交 {len(saved)} 个文件，任务 #{task_id} 已进入队列。", "success")
+    web.add_flash(
+        response,
+        f"已提交 {len(saved)} 个文件，任务 #{task_id} 已进入队列"
+        f"（立场：{stance_mod.stance_label(stance)}）。",
+        "success",
+    )
     return response

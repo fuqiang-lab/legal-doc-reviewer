@@ -263,6 +263,10 @@ button:disabled { opacity: .6; cursor: default; }
 .badge-failed { background: var(--danger-soft); color: var(--danger); }
 .badge-empty { background: var(--warn-soft); color: var(--warn); }
 .badge-skipped { background: #f0edf9; color: #5b3fa8; }
+/* 立场徽标：甲方 / 乙方 / 双方，三种可辨但不抢状态徽标的注意力 */
+.badge-stance-party_a { background: #e8f0fb; color: #1f4e79; }
+.badge-stance-party_b { background: #fdf1e3; color: #8a5000; }
+.badge-stance-both { background: #eef1f5; color: #4a5563; }
 
 .meta-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -377,6 +381,30 @@ button:disabled { opacity: .6; cursor: default; }
 .report-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .stage-export { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
 
+/* ---------- 提交页：分析立场 ----------
+   单选项每行一条、整行可点：选项说明较长，横排会在窄屏挤成一列单字。
+   原生 radio 保留（可键盘操作、可读到 labels），只隐藏外观。 */
+.stance-field { border: 0; padding: 0; margin: 0 0 14px; }
+.stance-field legend {
+  display: block; font-size: 12px; color: var(--muted);
+  margin-bottom: 6px; padding: 0;
+}
+.stance-hint { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.stance-option {
+  display: flex; gap: 10px; align-items: flex-start;
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px 12px; margin-bottom: 6px; cursor: pointer;
+  background: #fff;
+}
+.stance-option:hover { background: #fafcfe; border-color: #c7d6e4; }
+.stance-option input { margin-top: 4px; flex: 0 0 auto; }
+.stance-option:has(input:checked) {
+  border-color: var(--brand); background: var(--brand-soft);
+}
+.stance-body { flex: 1 1 auto; min-width: 0; font-size: 13px; }
+.stance-body strong { display: block; font-weight: 600; margin-bottom: 2px; }
+.stance-desc { display: block; font-size: 12px; color: var(--muted); line-height: 1.5; }
+
 /* ---------- 行内表单/操作 ---------- */
 .inline-form { display: inline; }
 .row-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -404,12 +432,13 @@ button:disabled { opacity: .6; cursor: default; }
 .table-results {
   table-layout: fixed;
   width: 100%;
-  /* 7 个固定列合计约 910px（含单元格内边距），再给「案件名称」留 200px 可读宽度；
-     容器不足 1120px 时由 .table-scroll 横向滚动，而不是把案件名称压成一字一行。 */
-  min-width: 1120px;
+  /* 8 个固定列合计约 1000px（含单元格内边距），再给「案件名称」留 200px 可读宽度；
+     容器不足 1210px 时由 .table-scroll 横向滚动，而不是把案件名称压成一字一行。 */
+  min-width: 1210px;
 }
 .table-results col.w-id { width: 3.2rem; }
 .table-results col.w-title { width: auto; }        /* 唯一弹性列，吃掉剩余宽度 */
+.table-results col.w-stance { width: 8.5rem; }
 .table-results col.w-status { width: 6.2rem; }
 .table-results col.w-attach { width: 15rem; }
 .table-results col.w-num { width: 4rem; }

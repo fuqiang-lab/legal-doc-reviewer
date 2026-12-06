@@ -41,6 +41,7 @@ from app.services import deidentify
 from app.services import law_index
 from app.services import redact as redact_mod
 from app.services import redact_rules
+from app.services import stance as stance_mod
 from app.services.default_prompts import DEFAULT_PROMPTS
 from app.services.extract import (
     STATUS_OK,
@@ -150,6 +151,10 @@ def _render_summary(parsed: dict[str, Any] | None, fallback: str) -> str:
     out: list[str] = []
     if parsed.get("summary"):
         out.append(str(parsed["summary"]).strip())
+    # 立场对应：材料没写「甲方/乙方」时，模型对甲乙方与原告/被告的对应关系要写出来，
+    # 否则「代表甲方」的结论在用户眼里无从校验。
+    if parsed.get("stance_note"):
+        out.append(f"\n**立场对应**　{str(parsed['stance_note']).strip()}")
     parties = parsed.get("parties") or []
     if parties:
         out.append("\n**当事人**")
@@ -292,8 +297,15 @@ def _render_legal_verified(
     parsed: dict[str, Any] | None,
     fallback: str,
     items: list[dict[str, Any]],
+    *,
+    with_party_view: bool = False,
 ) -> str:
-    """渲染带核验状态的法规整理结果。"""
+    """渲染带核验状态的法规整理结果。
+
+    ``with_party_view`` 只在立场为「双方分别分析」时为 True：此时额外渲染
+    ``by_party`` 对照块，把每条引用落到「对甲方有利 / 对乙方有利 / 双方均相关」，
+    让用户看得见双方立场下各自能用哪些依据。单方立场的报告不出现这段。
+    """
     if not isinstance(parsed, dict):
         return fallback.strip() or "（本阶段未返回可用内容）"
 
@@ -326,6 +338,9 @@ def _render_legal_verified(
 
     out = "\n".join(rows)
 
+    if with_party_view:
+        out += _render_legal_by_party(parsed)
+
     # 与库中原文不符的条目，把差异单列出来，方便人工对照
     mismatched = [i for i in items if i.get("verify_status") == law_index.STATUS_CONTENT_MISMATCH]
     if mismatched:
@@ -340,6 +355,28 @@ def _render_legal_verified(
     if parsed.get("verify_note"):
         out += f"\n\n> 模型核实说明：{parsed['verify_note']}"
     return out
+
+
+def _render_legal_by_party(parsed: dict[str, Any]) -> str:
+    """双方立场下的法规对照块。
+
+    模型没给 ``by_party`` 时**明说**没给（降级留痕），而不是假装已经按立场分类——
+    用户选了双方立场，却没看到双方内容时，必须知道这是模型没照做。
+    """
+    buckets = stance_mod.legal_by_party_block(parsed)
+    if not buckets:
+        return (
+            "\n\n> ⚠️ 本次选择的是「双方立场分别分析」，但模型未返回 by_party 分类，"
+            "以下依据未按甲乙方拆分，请人工区分。"
+        )
+    lines = ["", "**双方立场下的依据分布**"]
+    for bucket in (*stance_mod.FAVOR_OPTIONS, stance_mod.FAVOR_UNKNOWN):
+        entries = buckets.get(bucket)
+        if not entries:
+            continue
+        lines.append(f"\n*{bucket}*")
+        lines.extend(f"- {entry}" for entry in entries)
+    return "\n".join(lines)
 
 
 def _render_strategy(parsed: dict[str, Any] | None, fallback: str) -> str:
@@ -376,6 +413,31 @@ def _render_strategy(parsed: dict[str, Any] | None, fallback: str) -> str:
         out.append("\n**下一步**")
         out.extend(f"- {x}" for x in parsed["next_steps"])
     return "\n".join(out) if out else fallback.strip()
+
+
+def _render_strategy_for_stance(
+    parsed: dict[str, Any] | None, fallback: str, stance: str
+) -> str:
+    """按立场渲染第三阶段。
+
+    * 单方立场：与通用渲染完全一致（报告里**不出现**对方立场的思路）；
+    * 双方立场：优先渲染 ``by_party``（甲乙各一套）；模型没给时回落到通用渲染，
+      并在开头写明「模型未按双方立场拆分」，不静默把单套思路当成两套。
+    """
+    if not stance_mod.is_both(stance):
+        return _render_strategy(parsed, fallback)
+    if not isinstance(parsed, dict):
+        return fallback.strip() or "（本阶段未返回可用内容）"
+    by_party = stance_mod.render_strategy_parties(parsed)
+    if by_party:
+        return by_party
+    if not any(parsed.get(k) for k in ("positions", "defense_arguments", "evidence_directions", "risks")):
+        return fallback.strip() or "（本阶段未返回可用内容）"
+    return (
+        "> ⚠️ 本次选择的是「双方立场分别分析」，但模型未返回 by_party 的双方内容，"
+        "以下为未区分立场的通用思路，请人工拆分到甲乙方。\n\n"
+        + _render_strategy(parsed, fallback)
+    )
 
 
 RENDERERS = {
@@ -469,6 +531,12 @@ def run_pipeline(
             return PipelineResult(ok=False, error=task.error)
 
         prompts = load_prompts(session)
+        # 立场在提交时确定，三个阶段都按它展开；历史任务/脏数据统一收敛到默认值。
+        task_stance = stance_mod.normalize_stance(getattr(task, "stance", None))
+        if task_stance != getattr(task, "stance", None):
+            task.stance = task_stance
+            session.commit()
+        both_stance = stance_mod.is_both(task_stance)
         attachments = (
             session.scalars(
                 select(models.Attachment)
@@ -584,6 +652,8 @@ def run_pipeline(
             result.notes.append(
                 "本次分析使用的是【脱敏文本】（模型标记为云端运行），人名/公司名为拼音首字母化名"
             )
+        # 立场同样留痕：报告内容的方向性来自这里，事后必须看得出当时选的是哪种。
+        result.notes.append(f"本次分析立场：{stance_mod.stance_label(task_stance)}")
 
         # ---- 1.1) 附件脱敏副本（供提交云端模型/在线 Agent） ----
         # 脱敏开关关闭时不生成"脱敏副本"：否则会产出一份名字叫 masked、实际是原文的文件，
@@ -680,13 +750,21 @@ def run_pipeline(
                     + "\n\n".join(previous)
                 )
 
+            # 立场写进 system 提示词（运行期拼接，不写回库）：后台提示词模板是全局的，
+            # 立场是每个任务各自的属性，拼在这里才能做到「不同任务不同立场」。
+            system_prompt = tpl.content + "\n\n" + (
+                stance_mod.strategy_prompt_block(task_stance)
+                if stage == STAGE_STRATEGY
+                else stance_mod.prompt_block(task_stance)
+            )
+
             fitted = budget_mod.fit_to_budget(
-                tpl.content, user_body, model_cfg.context_window, model_cfg.max_tokens
+                system_prompt, user_body, model_cfg.context_window, model_cfg.max_tokens
             )
             for note in fitted.notes:
                 result.notes.append(f"[{stage}] {note}")
 
-            messages = build_messages(tpl.content, fitted.text, image_paths if stage == STAGE_SUMMARIZE else None)
+            messages = build_messages(system_prompt, fitted.text, image_paths if stage == STAGE_SUMMARIZE else None)
             call: LLMCallResult = call_llm_fn(
                 messages,
                 model=model_cfg.model,
@@ -746,13 +824,22 @@ def run_pipeline(
                 continue
 
             parsed, parse_err = parse_json_loose(call.content)
-            markdown = RENDERERS[stage](parsed, call.content)
+            if stage == STAGE_STRATEGY:
+                markdown = _render_strategy_for_stance(parsed, call.content, task_stance)
+            else:
+                markdown = RENDERERS[stage](parsed, call.content)
             # legal_basis 额外过一遍法规库核验，把"模型自报"换成"库中有据"
             if stage == STAGE_LEGAL_BASIS and not parse_err:
                 verified_items, verify_notes = verify_legal_items(parsed, law_docs)
                 if verified_items:
-                    markdown = _render_legal_verified(parsed, call.content, verified_items)
+                    markdown = _render_legal_verified(
+                        parsed, call.content, verified_items, with_party_view=both_stance
+                    )
                     result.notes.extend(verify_notes)
+                elif both_stance:
+                    # 一条都没核验上（法规库未建立/模型没给 laws）时，双方对照块同样要渲染出来，
+                    # 否则「双方立场」在报告里就只剩一句立场备注了。
+                    markdown += _render_legal_by_party(parsed)
             if parse_err:
                 if call.truncated:
                     # 截断和"模型不听话"是两回事，必须说清楚原因与处置办法
