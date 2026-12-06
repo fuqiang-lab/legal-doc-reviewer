@@ -80,8 +80,8 @@ docker compose logs -f        # 从日志里抄「后台登录口令」（只打
 
 - 访问 `http://<本机IP>:8030`；后台 `http://<本机IP>:8030/admin`
 - 数据全部落在宿主 `./data/`（`app.db`、`attachments/`、`.encryption_key`、`.admin_password`），换容器不丢
-- 法规库以只读方式挂载宿主 `/Users/fuqiang/lawdb` 到容器 `/lawdb`，由 `LDR_LAW_MD_DIR=/lawdb` 生效；换机器只需改 compose 里这一行。
-  **后台「法规库目录」请留空**（环境变量已生效），或在选择器里选容器内的 `/lawdb`；填宿主路径（如 `/Users/fuqiang/lawdb`）在容器里不存在，会报「目录不存在」，详见 [5.2](#52-法规库位置外部公共库后台配置)
+- 法规库以只读方式挂载宿主 `/Users/fuqiang/lawdb` 到容器 `/lawdb`；`LDR_LAW_MD_DIR=/lawdb` 作为后台配置为空时的兜底（后台填了就以后台为准）。换机器只需改 compose 里这一行。
+  **后台「法规库目录」选容器内的 `/lawdb`**（界面里改了就生效），或留空让环境变量兜底；填宿主路径（如 `/Users/fuqiang/lawdb`）在容器里不存在，会报「目录不存在」，详见 [5.2](#52-法规库位置外部公共库后台配置)
 - 模型服务跑在宿主时，「模型配置」的 API 地址填 `http://host.docker.internal:<端口>`（compose 已加 `extra_hosts`）
 - 容器内监听固定 8030（`app/settings.py` 硬编码），宿主端口如需变更只改 compose 的左侧映射
 - **SQLite 库放在命名卷 `legal-doc-reviewer-db`**（VM 内 ext4），`./data/app.db` 是指向 `/app/dbdata/app.db` 的软链接。
@@ -404,8 +404,8 @@ D:\LawData\lawdb\            # 支持任意盘符/路径，只要进程可读
 
 配置优先级（高 → 低）：
 
-1. 环境变量 `LDR_LAW_MD_DIR`（临时覆盖 / 容器里挂载只读盘时用，无需改库）；
-2. 后台「全局配置 → 法规库」填写的路径（存进 `llm_settings.law_md_dir`）；
+1. 后台「全局配置 → 法规库」填写的路径（存进 `llm_settings.law_md_dir`）——**界面上配的东西必须真的生效**；
+2. 环境变量 `LDR_LAW_MD_DIR`（兜底：容器/CI 里指定一次，不必改库）；
 3. 都没有 → **未配置**：报告照常生成，但所有法条引用标注「待核实（法规库未建立）」。
 
 ```powershell
@@ -428,9 +428,7 @@ $env:LDR_LAW_MD_DIR = "E:\LawData\lawdb"
   填 `/Users/xxx/lawdb` 会报「目录不存在」——这不是 bug，是路径视角错了。
 - **未跑 Docker（本机直接运行）**：填本机绝对路径，如 `D:\LawData\lawdb`。
 
-走 Docker 时更省事的做法是**让环境变量生效、路径框留空**：compose 里已设 `LDR_LAW_MD_DIR=/lawdb`，
-它的优先级高于数据库配置。此时页面会显示「已由环境变量 LDR_LAW_MD_DIR 指定」，保存后的提示语也会说明
-「法规库由环境变量指定，共 N 部法、M 条条文，此处留空即可」——不会再出现「未配置法规库」这种自相矛盾的提示。
+走 Docker 时两种填法都行：**在后台选容器内的 `/lawdb`（推荐，界面里改了就生效）**，或把路径框留空、让 compose 里的 `LDR_LAW_MD_DIR=/lawdb` 兜底。两者都设置时**以后台配置为准**，页面会明确提示环境变量只是兜底，不会再出现「选了、存了却不生效」的困惑。
 
 浏览器的快捷入口默认是「容器挂载点 `/lawdb`」和「macOS 宿主法规库 `/Users/fuqiang/lawdb`」。
 换机器或想加自己的常用目录，用环境变量覆盖（分号分隔，空串表示不要快捷入口）：

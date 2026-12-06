@@ -568,8 +568,12 @@ def test_save_with_env_law_dir_unavailable_reports_error(client, tmp_path, monke
     assert "不可用" in resp.text
 
 
-def test_save_with_both_env_and_db_dir_mentions_priority(client, tmp_path, monkeypatch):
-    """环境变量与数据库都有效时，提示语要说明环境变量优先、表单值已存库。"""
+def test_save_with_both_env_and_db_dir_prefers_db_dir(client, tmp_path, monkeypatch):
+    """环境变量与后台配置都有时，**以后台配置为准**，环境变量降为兜底。
+
+    反过来的顺序（环境变量优先）会让本页的目录选择器形同只读：
+    选了、存了，分析时却不生效。
+    """
     env_lib = _make_lib(tmp_path / "envlib", n_articles=3)
     db_lib = _make_lib(tmp_path / "dblib", n_articles=7)
     monkeypatch.setenv("LDR_LAW_MD_DIR", str(env_lib))
@@ -582,8 +586,11 @@ def test_save_with_both_env_and_db_dir_mentions_priority(client, tmp_path, monke
         follow_redirects=True,
     )
     assert resp.status_code == 200
-    assert "环境变量优先" in resp.text or "按环境变量" in resp.text
-    # 表单值仍然存库，供去掉环境变量后生效
+    body = resp.text
+    assert "按本页配置" in body, "提示语必须说明本页配置生效"
+    assert "7 条条文" in body, "状态区显示的应是本页配置的那个库"
+    assert "兜底" in body, "环境变量仍要说明它的兜底角色"
+    # 表单值存库
     session = database.get_session()
     cfg = session.get(models.LLMSettings, 1)
     assert cfg.law_md_dir == str(db_lib)

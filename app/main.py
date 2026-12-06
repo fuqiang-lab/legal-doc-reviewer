@@ -44,7 +44,13 @@ async def lifespan(app: FastAPI):  # noqa: ANN201
 
     session = get_session()
     try:
-        pipeline.ensure_default_prompts(session)
+        upgraded = pipeline.ensure_default_prompts(session)
+        if upgraded:
+            # 老库的内置提示词被升级时必须留痕：用户可能正依赖旧版输出格式
+            log.warning(
+                "内置提示词已升级到当前版本：%s（人工编辑过的不会被覆盖）",
+                "、".join(upgraded),
+            )
         cfg = pipeline.get_settings_row(session)
         workers = max(1, int(cfg.max_workers))
     finally:

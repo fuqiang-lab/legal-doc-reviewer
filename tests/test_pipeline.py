@@ -732,3 +732,98 @@ def test_redaction_disabled_produces_no_fake_masked_copy(env):
     assert masked_path is None, "开关关闭时不应产出脱敏副本"
     assert masked_error and "关闭脱敏开关" in masked_error
     assert any("请勿把原件提交给云端" in n for n in result.notes)
+
+
+# --------------------------------------------------------------------------- #
+# 内置提示词升级：老库里「没人改过的旧默认」必须自动跟上当前版本
+# --------------------------------------------------------------------------- #
+# 旧版 summarize 里那句与拼音化名策略冲突的话（v1 原文片段）
+V1_SUMMARIZE_MARKER = "当事人姓名、公司名称是分析所必需的，请原样保留，不要替换。"
+
+
+def test_stale_default_prompt_is_upgraded(env):
+    """回归：老部署的 summarize 停在 v1（无 stance_note、要求姓名原样保留）。
+
+    这会让「代表甲方」的报告永远不输出「立场对应」，还会让模型抱怨
+    材料里没有真实姓名。启动时必须自动升级，否则新功能等于没上线。
+    """
+    session = database.get_session()
+    row = session.query(models.PromptTemplate).filter_by(key="summarize").one()
+    row.content = "旧版默认：" + V1_SUMMARIZE_MARKER
+    session.commit()
+
+    upgraded = pipeline_mod.ensure_default_prompts(session)
+
+    assert "summarize" in upgraded
+    row = session.query(models.PromptTemplate).filter_by(key="summarize").one()
+    assert "stance_note" in row.content, "升级后必须带立场对应字段"
+    assert "原样保留，不要替换" not in row.content, "冲突的脱敏指令必须消失"
+    session.close()
+
+
+def test_edited_prompt_is_never_overwritten(env):
+    """人工改过的提示词是用户的资产：不等于任何历史内置版本时不许覆盖。"""
+    session = database.get_session()
+    row = session.query(models.PromptTemplate).filter_by(key="strategy").one()
+    edited = "我自己写的第三阶段提示词：只输出 JSON。"
+    row.content = edited
+    session.commit()
+
+    upgraded = pipeline_mod.ensure_default_prompts(session)
+
+    assert upgraded == []
+    row = session.query(models.PromptTemplate).filter_by(key="strategy").one()
+    assert row.content == edited
+    session.close()
+
+
+def test_legacy_hash_registry_upgrades_matching_content(env, monkeypatch):
+    """按指纹识别历史内置版本：命中 ``LEGACY_CONTENT_HASHES`` 的内容会被升级。"""
+    from app.services import default_prompts
+
+    legacy = "某个历史内置版本正文（测试用）"
+    monkeypatch.setitem(
+        default_prompts.LEGACY_CONTENT_HASHES,
+        "legal_basis",
+        frozenset({default_prompts.content_hash(legacy)}),
+    )
+    session = database.get_session()
+    row = session.query(models.PromptTemplate).filter_by(key="legal_basis").one()
+    row.content = legacy
+    session.commit()
+
+    upgraded = pipeline_mod.ensure_default_prompts(session)
+    assert "legal_basis" in upgraded
+    # 幂等：再跑一次不再算升级
+    assert pipeline_mod.ensure_default_prompts(session) == []
+    row = session.query(models.PromptTemplate).filter_by(key="legal_basis").one()
+    assert "by_party" in row.content
+    session.close()
+
+
+# --------------------------------------------------------------------------- #
+# 法规库路径来源：后台配置优先，环境变量兜底
+# --------------------------------------------------------------------------- #
+def test_db_law_dir_wins_over_env(env, tmp_path, monkeypatch):
+    """后台配置的法规库必须优先于环境变量，否则设置页的目录选择器形同只读。
+
+    环境变量这里故意指向不存在的目录：若实现退回「环境变量优先」，
+    引用就无法核验，报告里不会出现「已核验」。
+    """
+    lib = make_law_library(tmp_path)
+    monkeypatch.setenv("LDR_LAW_MD_DIR", str(tmp_path / "不存在的库"))
+
+    session = database.get_session()
+    cfg = session.get(models.LLMSettings, 1)
+    cfg.law_md_dir = str(lib)
+    session.commit()
+    session.close()
+
+    doc = make_docx(env / "材料.docx", "材料正文。")
+    tid = create_task([("材料.docx", doc)])
+    fake = FakeLLM(DEFAULT_RESPONSES)
+    result = pipeline_mod.run_pipeline(tid, database.get_session, call_llm_fn=fake)
+
+    legal = next(s for s in result.stages if s.stage == "legal_basis")
+    assert "已核验" in legal.markdown
+    assert not any("法规库不可用" in n for n in result.notes), result.notes

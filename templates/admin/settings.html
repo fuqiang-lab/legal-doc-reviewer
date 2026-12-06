@@ -83,7 +83,7 @@
       </div>
       <div class="picker-current">
         <button type="button" class="ghost picker-up" id="law-up" title="上一级">↑</button>
-        <code id="law-current">{{ law_dir_env or law_info.path or "" }}</code>
+        <code id="law-current">{{ law_info.path or law_dir_env or "" }}</code>
         <button type="button" class="ghost picker-use" id="law-use-current"
                 title="就用当前这个目录">用此目录</button>
       </div>
@@ -94,9 +94,12 @@
 
   {% if law_dir_from_env %}
   <div class="notice notice-warn">
-    已由环境变量 <code>LDR_LAW_MD_DIR</code> 指定法规库位置（<code>{{ law_dir_env }}</code>），
-    环境变量<strong>优先级高于此处配置</strong>，下方状态按环境变量指向的目录显示。
-    此时本页保存的路径仍会存进数据库，但只有在去掉环境变量后才生效。
+    环境变量 <code>LDR_LAW_MD_DIR</code> 已设为 <code>{{ law_dir_env }}</code>，它只作<strong>兜底</strong>：
+    {% if law_dir_env_active %}
+    本页目录留空，当前按它生效，填上本页配置即以此为准。
+    {% else %}
+    本页已配置目录，<strong>当前以本页配置为准</strong>，环境变量不生效。
+    {% endif %}
   </div>
   {% endif %}
 

@@ -94,9 +94,11 @@ def settings_page(request: Request):
         rules = redact_rules.load_rules()
         law_dir_text = (cfg.law_md_dir or "").strip()
         env_law_dir = app_settings.law_md_dir()
-        # 页面展示的「生效目录」：环境变量优先，其次数据库配置
-        effective_law_dir = env_law_dir or (Path(law_dir_text) if law_dir_text else None)
+        # 生效目录 = 后台配置优先，环境变量只作兜底（和 pipeline 取路径的顺序保持一致）。
+        # 反过来会让这个页面的选择器看起来「只读」：选了、存了，却不生效。
+        effective_law_dir = (Path(law_dir_text) if law_dir_text else None) or env_law_dir
         law_info = law_index.inspect_library(effective_law_dir)
+        law_dir_env_active = env_law_dir is not None and not law_dir_text
     finally:
         session.close()
 
@@ -112,6 +114,7 @@ def settings_page(request: Request):
         law_dir_text=law_dir_text,
         law_info=law_info,
         law_dir_from_env=env_law_dir is not None,
+        law_dir_env_active=law_dir_env_active,
         law_dir_env=str(env_law_dir) if env_law_dir is not None else "",
         law_dir_shortcuts=app_settings.law_dir_shortcuts(),
     )
@@ -205,31 +208,35 @@ def _saved_flash(workers: int, raw_law_dir: str) -> str:
     """拼接「配置已保存」的提示语。
 
     关键：**按实际生效的配置说话**，而不是只看这次提交的表单值。
-    环境变量 ``LDR_LAW_MD_DIR`` 优先级高于数据库（见 settings.law_md_dir），
+    生效顺序是「后台配置 → 环境变量 LDR_LAW_MD_DIR 兜底」（见 settings.law_md_dir），
     所以表单留空、而环境变量已指定法规库时，说「未配置法规库」就是自相矛盾的
     错误提示——用户会以为法条核验没生效。
     """
     head = f"配置已保存（并发数 {workers}"
     env_dir = app_settings.law_md_dir()
     db_dir = Path(raw_law_dir) if raw_law_dir else None
-    effective = env_dir or db_dir
+    effective = db_dir or env_dir
 
     if effective is None:
         return head + "；未配置法规库，引用将标注待核实）。"
 
     info = law_index.inspect_library(effective)
     if not info.ok:
-        # 只会出现在环境变量指向坏目录的情形：表单值不合法在上面已被拒绝。
-        # 用「已保存」+「但…不可用」的句式，既说明表单已存下，也不掩盖问题。
+        if db_dir is not None:
+            # 表单值不合法在保存前已被拒绝，走到这里说明是环境变量兜底的那个坏了
+            return head + f"；但法规库不可用：{info.error}）。"
         return head + f"；但环境变量 LDR_LAW_MD_DIR 指向的法规库不可用：{info.error}）。"
 
     scale = f"{info.laws} 部法、{info.articles} 条条文"
-    if env_dir is not None and db_dir is not None:
-        note = f"法规库按环境变量 LDR_LAW_MD_DIR={env_dir} 生效，共 {scale}；表单路径已存入数据库，去掉环境变量后生效"
-    elif env_dir is not None:
-        note = f"法规库由环境变量 LDR_LAW_MD_DIR={env_dir} 指定，共 {scale}，此处留空即可"
+    if db_dir is not None and env_dir is not None:
+        note = (
+            f"法规库按本页配置 {db_dir} 生效，共 {scale}；"
+            f"环境变量 LDR_LAW_MD_DIR={env_dir} 只在本页留空时兜底"
+        )
+    elif db_dir is not None:
+        note = f"法规库按本页配置 {db_dir} 生效，共 {scale}"
     else:
-        note = f"法规库 {scale}"
+        note = f"法规库由环境变量 LDR_LAW_MD_DIR={env_dir} 兜底指定，共 {scale}；填上本页配置即以此为准"
     return head + f"；{note}）。"
 
 

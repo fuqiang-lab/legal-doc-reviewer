@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 
 
@@ -146,3 +147,53 @@ DEFAULT_PROMPTS: tuple[DefaultPrompt, ...] = (
 )
 
 PROMPT_KEYS = tuple(p.key for p in DEFAULT_PROMPTS)
+
+
+# --------------------------------------------------------------------------- #
+# 老部署的内置提示词升级
+# --------------------------------------------------------------------------- #
+# 为什么需要：内置提示词只在「缺这个 key」时写入数据库，所以本次升级前就存在的
+# 部署会永远停在旧版内置值上——旧 summarize 没有 stance_note、还写着
+# 「当事人姓名、公司名称是分析所必需的，请原样保留，不要替换」，与拼音化名策略
+# 直接冲突（模型会被要求还原真实姓名，基于化名的分析随之失真）。
+#
+# 判定「要不要覆盖」的规则只有一条：**内容仍等于某个历史内置版本**才覆盖，
+# 人工改过的一律不动——后台里编辑过的提示词是用户的资产。
+#
+# 加一次内置版本升级时：把**被替换掉的那份正文**的 sha256（strip 后计算）
+# 追加进对应 key 的集合，再改 DEFAULT_PROMPTS 里的正文。顺序不能反，
+# 否则老库会被判断成「人工修改」而永远不升级。
+LEGACY_CONTENT_HASHES: dict[str, frozenset[str]] = {
+    # v1：直呼「当事人姓名、公司名称…原样保留」，无 stance_note
+    "summarize": frozenset(
+        {"e1a59a637e1248c1fdb59b2c083581f22fb8d2ce40899651a110158d3ccae1fe"}
+    ),
+    # v1：无 by_party
+    "legal_basis": frozenset(
+        {"328c2b25146d2743b868bdaaf087feb4b8fe6f15eaf2f5dc075e12eb9cf2902c"}
+    ),
+    "strategy": frozenset(
+        {"ed2e416e6795639d8383b0c898072838ab75efc0f2cc06f66a3e93dde0829626"}
+    ),
+}
+
+# 哈希兜底：老库的正文可能因编辑器/复制粘贴带进空白差异，指纹对不上就漏升级。
+# 这几句话只在旧版内置里出现过，命中即视为「未被人工改过的旧默认」。
+STALE_MARKERS: dict[str, tuple[str, ...]] = {
+    "summarize": ("请原样保留，不要替换",),
+}
+
+
+def content_hash(text: str) -> str:
+    """提示词正文的指纹（去首尾空白后计算，容忍粘贴带来的行尾差异）。"""
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
+
+
+def is_stale_default(key: str, content: str) -> bool:
+    """这份库内正文是不是「还没被人工改过的旧版内置」？"""
+    current = next((p.content for p in DEFAULT_PROMPTS if p.key == key), None)
+    if current is None or (content or "") == current:
+        return False
+    if content_hash(content) in LEGACY_CONTENT_HASHES.get(key, frozenset()):
+        return True
+    return any(marker in (content or "") for marker in STALE_MARKERS.get(key, ()))

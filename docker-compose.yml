@@ -22,6 +22,8 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - LDR_DATA_DIR=/app/data
+      # 法规库路径的**兜底**：后台「全局配置 → 法规库」填了路径就以后台为准
+      # （界面上改了要生效），这里只在后台留空时使用；首次启动不必先配一遍。
       - LDR_LAW_MD_DIR=/lawdb
       # 后台口令不在此设置：首次启动随机生成并打印到 docker logs，
       # 之后可从 ./data/.admin_password 读取。

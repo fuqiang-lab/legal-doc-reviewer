@@ -42,7 +42,7 @@ from app.services import law_index
 from app.services import redact as redact_mod
 from app.services import redact_rules
 from app.services import stance as stance_mod
-from app.services.default_prompts import DEFAULT_PROMPTS
+from app.services.default_prompts import DEFAULT_PROMPTS, is_stale_default
 from app.services.extract import (
     STATUS_OK,
     ExtractOutcome,
@@ -91,15 +91,31 @@ class PipelineResult:
 # --------------------------------------------------------------------------- #
 # 提示词 / 设置读取
 # --------------------------------------------------------------------------- #
-def ensure_default_prompts(session) -> None:
-    """首次启动写入内置提示词（幂等，不覆盖人工修改过的内容）。"""
-    existing = {p.key for p in session.scalars(select(models.PromptTemplate)).all()}
+def ensure_default_prompts(session) -> list[str]:
+    """写入内置提示词，并把**未被人工修改过**的旧版内置升级到当前版本。
+
+    - 缺这个 key → 插入当前内置；
+    - 正文仍是某个历史内置版本（见 ``default_prompts.LEGACY_CONTENT_HASHES``）→ 覆盖为当前内置；
+    - 正文被人工改过 → 原样保留，绝不覆盖。
+
+    只做「缺就插入」会让老部署永远停在旧默认值上（旧 summarize 缺 stance_note、
+    还要求姓名原样保留），所以这里必须做内容比对。返回被升级的 key，便于启动日志留痕。
+    """
+    existing = {p.key: p for p in session.scalars(select(models.PromptTemplate)).all()}
+    upgraded: list[str] = []
     for item in DEFAULT_PROMPTS:
-        if item.key not in existing:
+        row = existing.get(item.key)
+        if row is None:
             session.add(
                 models.PromptTemplate(key=item.key, title=item.title, content=item.content, enabled=True)
             )
+            continue
+        if is_stale_default(item.key, row.content):
+            row.content = item.content
+            row.title = item.title
+            upgraded.append(item.key)
     session.commit()
+    return upgraded
 
 
 def get_settings_row(session) -> models.LLMSettings:
@@ -704,11 +720,13 @@ def run_pipeline(
         previous: list[str] = []
 
         # 法规库只对 legal_basis 阶段有用。路径来自后台配置（法规库是外部共用资源），
-        # 环境变量可临时覆盖；两者都没有或目录无索引时返回空字典，
-        # 引用会统一标注"待核实"，不会假装已核验。
+        # **后台配置优先，环境变量 LDR_LAW_MD_DIR 只作兜底**（容器/CI 里不想写库时用）。
+        # 反过来（环境变量优先）会让后台的目录选择器看起来「只读」：选了、存了，却不生效。
+        # 两者都没有或目录无索引时返回空字典，引用会统一标注"待核实"，不会假装已核验。
         from app import settings as app_settings
 
-        law_dir = app_settings.law_md_dir() or (Path(cfg.law_md_dir.strip()) if cfg.law_md_dir else None)
+        db_law_dir = Path(cfg.law_md_dir.strip()) if (cfg.law_md_dir or "").strip() else None
+        law_dir = db_law_dir or app_settings.law_md_dir()
         law_docs: dict[str, law_index.LawDoc] = {}
         if law_dir is None:
             result.notes.append(
