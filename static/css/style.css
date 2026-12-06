@@ -247,8 +247,8 @@ button:disabled { opacity: .6; cursor: default; }
 .notice-error { background: var(--danger-soft); border: 1px solid #f3c1c7; color: #7d1e28; }
 .notice-ok { background: var(--ok-soft); border: 1px solid #bfe0ca; color: #17532f; }
 
-/* 案件混投警示（提交页投递区正上方）：红字而不是 .notice-error 色块，
-   左侧压一条粗红边强调「这条能毁掉整份报告」，同时不与下面的黄色提示块抢注意力。 */
+/* 案件混投警示（提交页投递区正上方）：淡红底 + 左侧粗红边定位，
+   只有首句是红字（--danger），解释句用正文色——整段通红等于没有强调。 */
 .case-warn {
   margin: 0 0 12px;
   padding: 10px 14px;
@@ -256,10 +256,10 @@ button:disabled { opacity: .6; cursor: default; }
   border: 1px solid #f3c1c7;
   border-left: 4px solid var(--danger);
   border-radius: 8px;
-  color: var(--danger);
+  color: var(--ink);
   font-size: 13px;
 }
-.case-warn strong { color: #8f1f2b; margin-right: 2px; }
+.case-warn strong { color: var(--danger); margin-right: 2px; }
 
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th, .table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
