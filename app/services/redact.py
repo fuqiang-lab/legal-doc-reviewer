@@ -47,9 +47,10 @@ _NAME_STOPFIX = " \t\u3000，,。；;、：:！!？?（）()《》<>\"'“”‘
 # 会把「被告」「按」这类词一起吞进匹配；这里把它们切出来、替换时原样留在正文里，
 # 避免出现「被XXX」「XXX工程建设标准」这种读不通的句子。按长度从长到短匹配。
 ALIAS_KEEP_PREFIXES: tuple[str, ...] = (
+    "委托代理人",
+    "法定代表人",
     "申请执行人",
     "被执行人",
-    "委托代理人",
     "被上诉人",
     "被申请人",
     "第三人",
@@ -58,11 +59,12 @@ ALIAS_KEEP_PREFIXES: tuple[str, ...] = (
     "被告人",
     "原告",
     "被告",
-    "原告",
-    "甲方",
-    "乙方",
+    "证人",
+    "负责人",
     "当事人",
     "代理人",
+    "甲方",
+    "乙方",
     "诉",
     "按",
     "在",
@@ -145,10 +147,15 @@ def _compile(rules: tuple[RedactRule, ...]) -> re.Pattern[str]:
 
 
 class _AliasNamer:
-    """同一批规则内为化名规则分配不重复的化名。
+    """为同一条规则内的化名分配不重复的化名。
 
     先按 base（首字母串）分组；**首字母相同的不同名称全部加后缀**：
     ``HNGS_A``、``HNGS_B``…；只有一个名称时用 ``HNGS`` 本身，不凭空加 ``_A``。
+
+    去重与编号都以「名称本体」为准，**不是整段匹配串**：正则会把角色词一起命中
+    （``原告张三`` / ``被告张三``），若按整段比较，同一个人就会拿到两个化名
+    （``ZS_A`` / ``ZS_B``），模型据此会当成两个当事人。角色词只是前缀，
+    替换时原样留在正文里。
 
     ``alias == xxx`` 的规则（地名、项目名称、当事人）不做首字母化名，
     名称本体一律替换成 ``XXX``；不同实体共用同一个 ``XXX`` 是刻意的——
@@ -161,10 +168,9 @@ class _AliasNamer:
 
     def __init__(self, rule: RedactRule) -> None:
         self.rule = rule
-        self.bases: dict[str, str] = {}  # 原文 → base
-        self.groups: dict[str, list[str]] = {}  # base → [原文, ...]（按首次出现顺序）
-        self.assigned: dict[str, str] = {}  # 原文 → 最终化名
-        self.prefixes: dict[str, str] = {}  # 原文 → 需要原样保留的前缀
+        self.bases: dict[str, str] = {}  # 名称本体 → base
+        self.groups: dict[str, list[str]] = {}  # base → [名称本体, ...]（按首次出现顺序）
+        self.assigned: dict[str, str] = {}  # 名称本体 → 最终化名
 
     def split(self, value: str) -> tuple[str, str, str]:
         """把一次匹配拆成「原样保留的前缀/标签」「名称本体」「原样保留的后缀」。
@@ -225,8 +231,11 @@ class _AliasNamer:
                 return lead + prefix + rest[:start], body, rest[start + len(body) :]
         return finish("", text)
 
-    def _base_of(self, value: str) -> str:
-        _prefix, body, _tail = self.split(value)
+    def body_of(self, value: str) -> str:
+        """整段匹配串 → 名称本体（去掉原样保留的角色词/标签/标点）。"""
+        return self.split(value)[1]
+
+    def _base_of(self, body: str) -> str:
         if self.rule.alias == ALIAS_XXX:
             return XXX_TOKEN
         if self.rule.alias == ALIAS_COMPANY:
@@ -234,42 +243,41 @@ class _AliasNamer:
         return pinyin.person_code(body)
 
     def register(self, value: str) -> bool:
-        """登记一个匹配到的原文片段（首次出现才登记）。"""
-        if value in self.bases:
+        """登记一个匹配到的片段（同一名称本体只登记一次）。"""
+        body = self.body_of(value)
+        if not body or body in self.bases:
             return False
-        self.bases[value] = self._base_of(value)
-        self.groups.setdefault(self.bases[value], []).append(value)
+        self.bases[body] = self._base_of(body)
+        self.groups.setdefault(self.bases[body], []).append(body)
         return True
 
     def finalize(self) -> None:
-        """根据分组结果确定每个原文片段的化名。
+        """根据分组结果确定每个名称本体的化名。
 
         ``xxx`` 型不分组去重——所有名称本体共用 ``XXX``，任何 ``_A/_B`` 后缀
         都会重新引入「这是第几个不同实体」的可识别信息。
         """
         if self.rule.alias == ALIAS_XXX:
-            for value in self.bases:
-                self.assigned[value] = XXX_TOKEN
-                prefix, _body, _tail = self.split(value)
-                self.prefixes[value] = prefix
+            for body in self.bases:
+                self.assigned[body] = XXX_TOKEN
             return
         for base, members in self.groups.items():
-            for idx, value in enumerate(members):
-                code = base if len(members) == 1 else f"{base}_{_suffix(idx)}"
-                self.assigned[value] = code
-                prefix, _body, _tail = self.split(value)
-                self.prefixes[value] = prefix
+            for idx, body in enumerate(members):
+                self.assigned[body] = base if len(members) == 1 else f"{base}_{_suffix(idx)}"
+
+    def alias_of(self, value: str) -> str:
+        """整段匹配串对应的化名（前缀不参与查表）。"""
+        body = self.body_of(value)
+        return self.assigned.get(body) or self.fallback_code(body)
 
     def render(self, value: str) -> str:
-        """替换文本：前缀原样保留 + 化名 + 后缀原样保留。"""
-        code = self.assigned.get(value) or self.fallback_code(value)
+        """替换文本：前缀（角色词/标签）原样保留 + 化名 + 后缀原样保留。"""
         prefix, _body, tail = self.split(value)
-        prefix = self.prefixes.get(value, prefix)
-        return f"{prefix}{code}{tail}"
+        return f"{prefix}{self.alias_of(value)}{tail}"
 
-    def fallback_code(self, value: str) -> str:
+    def fallback_code(self, body: str) -> str:
         """未走到 finalize 时的兜底化名（理论上不会用到）。"""
-        return self._base_of(value)
+        return self._base_of(body)
 
 
 def redact_text(text: str, rules: tuple[RedactRule, ...]) -> RedactResult:
@@ -318,10 +326,11 @@ def redact_text(text: str, rules: tuple[RedactRule, ...]) -> RedactResult:
             # origin_snippet 只记化名、不留原文——否则人名/公司名会以「片段」形式
             # 落进数据库和页面，与「原文用完即弃」的红线冲突。
             rendered = namer.render(value)
-            code = namer.assigned.get(value) or namer.fallback_code(value)
+            code = namer.alias_of(value)
             # xxx 型没有去重概念（全部同名），记录按命中逐条留痕，报告里才能看出
-            # 「这份材料脱了几处地名」；company/person 仍按原文去重。
-            key: tuple = (rule.kind, value)
+            # 「这份材料脱了几处地名」；company/person 按**名称本体**去重——
+            # 「原告张三」与「被告张三」是同一个人，不该记成两条。
+            key: tuple = (rule.kind, namer.body_of(value) or value)
             if rule.alias == ALIAS_XXX:
                 key = (rule.kind, value, match.start())
             if key not in placeholder_by_value:

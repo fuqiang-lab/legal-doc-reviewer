@@ -200,6 +200,55 @@ def test_role_word_not_swallowed_into_name(parsed):
     assert "被告ZSF" in res.text
 
 
+def test_same_person_in_two_roles_gets_one_alias(parsed):
+    """回归：同一人在不同角色下出现只有一个化名。
+
+    早期版本按**整段匹配串**（「原告张三」/「被告张三」）去重，同一个人被拆成
+    ZS_A / ZS_B，模型会把一个人当成两个当事人。去重键必须是姓名本体。
+    """
+    res = redact.redact_text("原告张三与被告张三系同一人。", parsed.rules)
+    assert res.text == "原告ZS与被告ZS系同一人。"
+    assert "_A" not in res.text and "_B" not in res.text
+    assert len([i for i in res.items if i.kind == "人名"]) == 1, "同一人只应记一条"
+
+
+def test_first_letter_clash_still_gets_suffix(parsed):
+    """首字母相同的**不同**人仍要加 _A/_B 区分——修上面那条不能把这条改坏。"""
+    res = redact.redact_text("原告张三与被告张四。", parsed.rules)
+    assert "原告ZS_A" in res.text, res.text
+    assert "被告ZS_B" in res.text, res.text
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("证人李四，出庭作证。", "证人LS，出庭作证。"),
+        ("法定代表人王五，签署合同。", "法定代表人WW，签署合同。"),
+        ("当事人赵六，无异议。", "当事人ZL，无异议。"),
+        ("委托代理人孙七，到庭。", "委托代理人SQ，到庭。"),
+    ],
+)
+def test_role_words_not_counted_as_name(parsed, text, expected):
+    """回归：规则里的人名角色词必须整段保留，不能算进化名（「证人李四」≠ ZRLS）。"""
+    assert redact.redact_text(text, parsed.rules).text == expected
+
+
+def test_role_prefixes_cover_person_rule_document():
+    """一致性守卫：「人名」规则里的角色词必须都在 ``pinyin.ROLE_PREFIXES`` 里。
+
+    两处一旦不同步，漏掉的角色词就会被算成姓名本体（``证人李四`` → ``ZRLS``）。
+    改规则文档的人不会想到还要改 pinyin.py，所以用测试盯住。
+    """
+    from app.services import pinyin
+
+    section = RULES_MD.split("## 人名", 1)[1].split("```regex", 1)[1].split("```", 1)[0]
+    head = section.split("[：:\\s]{0,3}")[0]  # (?:原告|被告|…)
+    words = re.findall(r"[\u4e00-\u9fa5]{2,6}", head)
+    assert words, "没能从规则文档里解析出人名角色词"
+    missing = [w for w in words if w not in pinyin.ROLE_PREFIXES]
+    assert not missing, f"规则里有、ROLE_PREFIXES 里没有：{missing}，会被算进化名"
+
+
 def test_empty_and_plain_text(parsed):
     assert redact.redact_text("", parsed.rules).text == ""
     plain = "本合同自双方签字之日起生效。"
