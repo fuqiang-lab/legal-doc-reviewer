@@ -13,8 +13,7 @@
     <button type="submit" class="primary">重新分析</button>
   </form>
   {% endif %}
-  <a class="ghost" href="/export/task/{{ task.id }}">导出本任务（ZIP）</a>
-  <a class="ghost" href="/export/task/{{ task.id }}/masked">脱敏附件（ZIP）</a>
+  <a class="ghost" href="/export/task/{{ task.id }}">导出本任务数据（ZIP）</a>
 </div>
 {% endblock %}
 
@@ -95,9 +94,12 @@
     每个附件都生成了<strong>脱敏副本</strong>（文件名带 <code>.masked</code>），用于提交给云端模型或在线 Agent 继续处理；
     「下载原件」是上传时的原始文件，只能在本地使用。
   </p>
-  <div class="btn-row">
-    <a class="primary" href="/export/task/{{ task.id }}/masked">下载全部脱敏附件（ZIP）</a>
-  </div>
+  <p class="muted small">
+    压缩包只有<strong>一个入口</strong>：页面右上角「导出本任务数据（ZIP）」。
+    一次下载同时给到<strong>原件 + 分析报告（.docx）+ 全部脱敏附件</strong>：
+    报告在 <code>reports/</code>、原件在 <code>attachments/</code>、脱敏件在 <code>masked/</code>，
+    要外发只取 <code>masked/</code> 目录即可。
+  </p>
   <table class="table table-compact">
     <thead>
       <tr>

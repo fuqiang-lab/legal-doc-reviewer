@@ -930,8 +930,12 @@ def test_a8_export_zip_contains_json_reports_and_attachments(client, tmp_path):
         assert task_json["redactions"][0]["placeholder"] == "[身份证#1]"
         assert len(task_json["reports"]) == 3
 
-        report_names = [n for n in names if n.startswith("reports/")]
-        assert len(report_names) == 3, f"三阶段报告都应导出：{report_names}"
+        md_names = [n for n in names if n.startswith("reports/") and n.endswith(".md")]
+        assert len(md_names) == 3, f"三阶段报告都应导出：{md_names}"
+        # 三阶段合并的 Word 也随包给出（与脱敏附件包口径一致）
+        docx_names = [n for n in names if n.startswith("reports/") and n.endswith("_分析报告.docx")]
+        assert len(docx_names) == 1, f"应有一份合并 Word：{names}"
+        assert not any(n.endswith(".ERROR.txt") for n in names)
         attachment_names = [n for n in names if n.startswith("attachments/")]
         assert any(n.endswith("起诉状.docx") for n in attachment_names)
         assert zf.read(attachment_names[0]) == b"fake-docx-bytes"

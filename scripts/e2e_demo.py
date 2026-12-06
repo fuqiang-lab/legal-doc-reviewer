@@ -445,12 +445,17 @@ def main() -> int:  # noqa: PLR0915
         masked_text_ok = ID_CARD not in body and PHONE not in body and "张三" not in body
     masked_zip, missing = build_masked_zip(tid)
     zip_has_masked = bool(masked_zip) and b"masked/" in masked_zip
+    # 同一压缩包里必须带三步分析结果（.docx）：下载一次即得结论 + 可外发材料
+    zip_has_report = False
+    if masked_zip:
+        with zipfile.ZipFile(BytesIO(masked_zip)) as _zf:
+            zip_has_report = any(n.endswith("_分析报告.docx") for n in _zf.namelist())
     record(
         "A10",
-        bool(docx_path) and masked_text_ok and zip_has_masked,
+        bool(docx_path) and masked_text_ok and zip_has_masked and zip_has_report,
         f"脱敏副本={Path(docx_path).name if docx_path else '无'}，"
         f"副本内无原文={masked_text_ok}，脱敏 ZIP 可打包={zip_has_masked}，"
-        f"未生成副本 {len(missing)} 个",
+        f"同包含分析报告 .docx={zip_has_report}，未生成副本 {len(missing)} 个",
     )
 
     from app.routes.export import build_task_zip
@@ -462,11 +467,22 @@ def main() -> int:  # noqa: PLR0915
         manifest = json.loads(zf.read("tasks.json").decode("utf-8"))
         has_reports = any(n.startswith("reports/") and n.endswith(".md") for n in names)
         has_attachments = any(n.startswith("attachments/") for n in names)
+        # 一键包必须同时有：分析报告 docx、原件、脱敏副本、说明文件
+        has_docx = any(n.startswith("reports/") and n.endswith("_分析报告.docx") for n in names)
+        has_masked = any(n.startswith("masked/") for n in names)
+        has_notice = "导出说明.txt" in names
     record(
         "A8",
-        "tasks.json" in names and has_reports and has_attachments and broken is None,
-        f"ZIP {len(zip_bytes)} 字节，{manifest['task_count']} 个任务，"
-        f"报告={has_reports}，附件原件={has_attachments}，完整性校验={'通过' if broken is None else '损坏'}",
+        "tasks.json" in names
+        and has_reports
+        and has_attachments
+        and has_docx
+        and has_masked
+        and has_notice
+        and broken is None,
+        f"ZIP {len(zip_bytes)} 字节，{manifest['task_count']} 个任务，报告={has_reports}，"
+        f"附件原件={has_attachments}，报告docx={has_docx}，脱敏副本={has_masked}，"
+        f"说明={has_notice}，完整性校验={'通过' if broken is None else '损坏'}",
     )
 
     # ---------------------------------------------------------------- A2

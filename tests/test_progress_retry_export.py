@@ -381,6 +381,81 @@ def test_task_zip_export_still_works(client):
     assert manifest["task_count"] == 1
 
 
+def test_task_zip_also_contains_merged_docx(client):
+    """「原件 + 全部数据」ZIP 里也要有合并后的 Word，和脱敏附件包口径一致。"""
+    tid = _task_with_reports()
+    resp = client.get(f"/export/task/{tid}")
+    assert resp.status_code == 200
+
+    import io
+    import zipfile
+
+    import docx
+
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = zf.namelist()
+    docx_names = [n for n in names if n.startswith("reports/") and n.endswith("_分析报告.docx")]
+    assert len(docx_names) == 1, f"reports/ 下应有且仅有一份合并 Word：{names}"
+
+    document = docx.Document(io.BytesIO(zf.read(docx_names[0])))
+    text = "\n".join(p.text for p in document.paragraphs)
+    for title in ("一、案情与文件分析", "二、法规整理", "三、应诉思路"):
+        assert any(title in p.text for p in document.paragraphs), f"缺少标题：{title}"
+    assert "民法典" in text
+    assert "不构成法律意见" in text
+    assert not any(n.endswith(".ERROR.txt") for n in names), "Word 渲染失败必须留痕，但这里不应失败"
+
+
+def test_task_zip_skips_docx_when_no_reports(client):
+    """没有报告的任务不应产出空的 Word 文件。"""
+    tid = make_task(models.TASK_PENDING, title="没有报告")
+
+    import io
+    import zipfile
+
+    resp = client.get(f"/export/task/{tid}")
+    assert resp.status_code == 200
+    names = zipfile.ZipFile(io.BytesIO(resp.content)).namelist()
+    assert "tasks.json" in names
+    assert not any(n.endswith(".docx") for n in names)
+
+
+def test_task_zip_bundles_report_originals_and_masked(client, tmp_path):
+    """一键下载 = 分析报告(.docx) + 原件 + 脱敏附件，且三者互不混淆。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    _add_three_stage_reports(tid)
+
+    import io
+    import zipfile
+
+    import docx
+
+    resp = client.get(f"/export/task/{tid}")
+    assert resp.status_code == 200
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = zf.namelist()
+
+    assert any(n.endswith("_分析报告.docx") for n in names), names
+    assert any(n.startswith("attachments/") for n in names), "原件必须进包"
+    masked_names = [n for n in names if n.startswith("masked/")]
+    assert masked_names, "脱敏副本必须进包"
+    assert "导出说明.txt" in names
+
+    notice = zf.read("导出说明.txt").decode("utf-8")
+    assert "分析报告" in notice and "原件" in notice and "masked/" in notice
+
+    masked_text = "\n".join(
+        p.text for p in docx.Document(io.BytesIO(zf.read(masked_names[0]))).paragraphs
+    )
+    assert "张三" not in masked_text
+    assert "13812345678" not in masked_text
+
+    original = [n for n in names if n.startswith("attachments/")][0]
+    assert "张三" in "\n".join(
+        p.text for p in docx.Document(io.BytesIO(zf.read(original))).paragraphs
+    ), "attachments/ 下应是原件，不能拿脱敏件冒充"
+
+
 # --------------------------------------------------------------------------- #
 # 列表页「导出」按钮：一键导出三阶段合并文档
 # --------------------------------------------------------------------------- #
@@ -488,6 +563,8 @@ def test_combined_docx_filename_is_safe(client):
 
 # --------------------------------------------------------------------------- #
 # 脱敏附件：下载单件 / 打包 ZIP
+# 注意：打包 ZIP（/export/task/{id}/masked）界面已无按钮，但按用户要求保留为接口级兜底，
+# 下面的用例直接打该路由，别当成无效测试删掉。
 # --------------------------------------------------------------------------- #
 def _task_with_masked_copy(tmp_path: Path) -> tuple[int, int]:
     """造一个带脱敏副本的任务，返回 (task_id, attachment_id)。"""
@@ -524,7 +601,19 @@ def test_detail_page_offers_masked_attachment_download(client, tmp_path):
     html = client.get(f"/results/{tid}").text
     assert f"/export/task/{tid}/masked/{att_id}" in html
     assert "下载脱敏件" in html
-    assert f"/export/task/{tid}/masked" in html, "应有打包下载入口"
+
+
+def test_detail_page_has_exactly_one_export_button(client, tmp_path):
+    """只保留一个按钮：一键拿到原件 + 分析报告 + 脱敏附件。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    _add_three_stage_reports(tid)
+    html = client.get(f"/results/{tid}").text
+
+    assert "导出本任务数据（ZIP）" in html
+    assert f'href="/export/task/{tid}"' in html
+    # 旧的独立脱敏包入口必须消失（单件「下载脱敏件」链接保留）
+    assert f'href="/export/task/{tid}/masked"' not in html, "不应再有第二个打包下载按钮"
+    assert html.count(f'href="/export/task/{tid}"') == 1, "打包下载入口只应出现一次"
 
 
 def test_download_single_masked_attachment(client, tmp_path):
@@ -640,3 +729,91 @@ def test_masked_zip_lists_attachments_without_copy(client, tmp_path):
     notice = zf.read("脱敏说明.txt").decode("utf-8")
     assert "坏文件.docx" in notice
     assert "docx 打开失败" in notice
+
+
+# --------------------------------------------------------------------------- #
+# 附件压缩包同时给出三步分析结果（.docx）与脱敏附件
+# --------------------------------------------------------------------------- #
+def _add_three_stage_reports(tid: int) -> None:
+    session = database.get_session()
+    for stage, body in (
+        (models.STAGE_SUMMARIZE, "**摘要**\n\n原告主张被告拖欠货款。"),
+        (models.STAGE_LEGAL_BASIS, "**法规**\n\n《民法典》第五百七十七条"),
+        (models.STAGE_STRATEGY, "**思路**\n\n主张已过诉讼时效"),
+    ):
+        session.add(models.Report(task_id=tid, stage=stage, markdown=body))
+    session.commit()
+    session.close()
+
+
+def test_masked_zip_also_ships_analysis_docx(client, tmp_path):
+    """下载一次压缩包 = 三步分析结果（Word）+ 全部脱敏附件。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    _add_three_stage_reports(tid)
+
+    import io
+    import zipfile
+
+    import docx
+
+    resp = client.get(f"/export/task/{tid}/masked")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/zip"
+
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    names = zf.namelist()
+
+    report_names = [n for n in names if n.endswith("_分析报告.docx")]
+    assert len(report_names) == 1, f"压缩包里应恰好有一份分析报告：{names}"
+    report = report_names[0]
+    assert "/" not in report, "分析报告应平铺在压缩包根目录"
+
+    document = docx.Document(io.BytesIO(zf.read(report)))
+    text = "\n".join(p.text for p in document.paragraphs)
+    for title in ("一、案情与文件分析", "二、法规整理", "三、应诉思路"):
+        assert any(title in p.text for p in document.paragraphs), f"缺少标题：{title}"
+    assert "原告主张被告拖欠货款" in text
+    assert "民法典" in text
+    assert "不构成法律意见" in text
+
+    assert any(n.startswith("masked/") for n in names), "脱敏附件必须同包给出"
+    assert not any(n.startswith("attachments/") for n in names), "不得混入原件"
+
+    notice = zf.read("脱敏说明.txt").decode("utf-8")
+    assert "分析结果" in notice and report in notice
+    assert "图片无法自动脱敏" in notice
+
+
+def test_masked_zip_report_filename_has_no_illegal_chars(client, tmp_path):
+    """案件标题里的非法字符不能进 ZIP 条目名。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    session = database.get_session()
+    task = session.get(models.Task, tid)
+    task.title = '买卖合同/纠纷:2024*test?"'
+    session.commit()
+    session.close()
+    _add_three_stage_reports(tid)
+
+    import io
+    import zipfile
+
+    resp = client.get(f"/export/task/{tid}/masked")
+    names = zipfile.ZipFile(io.BytesIO(resp.content)).namelist()
+    report_names = [n for n in names if n.endswith("_分析报告.docx")]
+    assert report_names, names
+    for ch in '\\/:*?"':
+        assert ch not in report_names[0], f"ZIP 条目名含非法字符 {ch}"
+
+
+def test_masked_zip_notes_missing_report(client, tmp_path):
+    """还没有分析结果时，说明文件要写明「未包含」，不能静默省略。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+
+    import io
+    import zipfile
+
+    zf = zipfile.ZipFile(io.BytesIO(client.get(f"/export/task/{tid}/masked").content))
+    assert not any(n.endswith(".docx") and not n.startswith("masked/") for n in zf.namelist())
+    notice = zf.read("脱敏说明.txt").decode("utf-8")
+    assert "未包含" in notice
+    assert "分析报告" in notice or "分析结果" in notice
