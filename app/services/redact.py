@@ -175,8 +175,10 @@ class _AliasNamer:
     def split(self, value: str) -> tuple[str, str, str]:
         """把一次匹配拆成「原样保留的前缀/标签」「名称本体」「原样保留的后缀」。
 
-        第三段（后缀）只对 ``xxx`` 型有意义：地名/工程名正则按词边界整段捕获，
-        会把紧跟的「。」「，」一起吞进匹配。不把它留下，就会出现「驻XXX。」式残句。
+        第三段（后缀）对 ``xxx`` 型与 ``person`` 型都有意义：
+        前者是地名/工程名正则按词边界整段捕获时吞进的「。」「，」；
+        后者是姓名被多吞进来的动词（``原告张三起`` → 后缀「起」）。
+        不把它留下，就会出现「驻XXX。」「原告ZS诉」式残句。
         """
         if self.rule.alias == ALIAS_XXX:
             return self._split_label(value)
@@ -184,10 +186,15 @@ class _AliasNamer:
             body = pinyin.trim_name_head(value)
             prefix = value[: len(value) - len(body)] if body else value
             return prefix, body, ""
-        # 人名：只保留角色词与分隔符，如「原告：」「被告 」
-        body = pinyin.last_name_person(value)
-        prefix = value[: len(value) - len(body)] if body else value
-        return prefix, body, ""
+        # 人名：只保留角色词与分隔符，如「原告：」「被告 」；
+        # 姓名本体再剥掉尾部被吞进来的动词，剥掉的字符原样作为后缀留在正文里。
+        raw_body = pinyin.last_name_person(value)
+        body = pinyin.trim_name_tail(raw_body)
+        if not body:
+            return value, "", ""
+        prefix = value[: len(value) - len(raw_body)]
+        tail = raw_body[len(body) :] if raw_body.startswith(body) else ""
+        return prefix, body, tail
 
     def _split_label(self, value: str) -> tuple[str, str, str]:
         """按第五段标签切前缀：``甲方：天津某公司`` → ``("甲方：", "天津某公司", "")``。

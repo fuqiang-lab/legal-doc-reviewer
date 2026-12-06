@@ -233,6 +233,38 @@ def test_role_words_not_counted_as_name(parsed, text, expected):
     assert redact.redact_text(text, parsed.rules).text == expected
 
 
+def test_name_tail_verb_is_not_part_of_name(parsed):
+    """回归：姓名不能被后面的动词粘住（「原告张三起诉」→ ZSQ 会改坏句子）。"""
+    res = redact.redact_text("原告张三起诉被告李四。", parsed.rules)
+    assert res.text == "原告ZS起诉被告LS。", res.text
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        # 姓名后紧跟动词（无标点）时也要命中，否则整句漏脱敏
+        ("证人李四出庭作证。", "证人LS出庭作证。"),
+        ("被告王五签发文件。", "被告WW签发文件。"),
+        ("原告张三未到庭。", "原告ZS未到庭。"),
+    ],
+)
+def test_name_followed_by_verb_is_redacted(parsed, text, expected):
+    """回归：单字动词也算姓名边界，不能因为后面没标点就漏脱敏。"""
+    assert redact.redact_text(text, parsed.rules).text == expected
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("原告欧阳娜娜，出庭。", "原告OYNN，出庭。"),
+        ("原告张三丰，出庭。", "原告ZSF，出庭。"),
+    ],
+)
+def test_tail_trim_keeps_three_and_four_char_names(parsed, text, expected):
+    """尾部去动词必须停在 2 字：三字名、复姓四字名不能被削短。"""
+    assert redact.redact_text(text, parsed.rules).text == expected
+
+
 def test_role_prefixes_cover_person_rule_document():
     """一致性守卫：「人名」规则里的角色词必须都在 ``pinyin.ROLE_PREFIXES`` 里。
 

@@ -131,6 +131,59 @@ def strip_role_prefix(name: str) -> str:
     return body
 
 
+# 名字后面紧跟的动词/虚词。正则为了让姓名凑够字数会把它们一起吞进姓名
+# （「原告张三起诉」→ 姓名被捕获成「张三起」），这些字不可能落在姓名末尾，
+# 收尾时按字剥掉。只剥到剩 2 字为止——2 字是最短的中文姓名，
+# 再往下剥就会把「欧阳」这类复姓拆坏。
+NAME_TRAIL_STOPS: tuple[str, ...] = (
+    "诉",
+    "与",
+    "及",
+    "和",
+    "对",
+    "向",
+    "系",
+    "为",
+    "起",
+    "未",
+    "已",
+    "拒",
+    "等",
+    "到",
+    "出",
+    "签",
+    "陈",
+    "答",
+    "持",
+    "负",
+    "应",
+    "须",
+    "需",
+    "在",
+    "将",
+    "从",
+    "由",
+    "于",
+    "称",
+)
+
+
+def trim_name_tail(name: str) -> str:
+    """剥掉姓名末尾被正则吞进来的动词/虚词。
+
+    >>> trim_name_tail("张三起")
+    '张三'
+    >>> trim_name_tail("王五签")
+    '王五'
+    >>> trim_name_tail("欧阳娜娜")
+    '欧阳娜娜'
+    """
+    body = name or ""
+    while len(body) > 2 and body[-1] in NAME_TRAIL_STOPS:
+        body = body[:-1]
+    return body
+
+
 def company_code(name: str) -> str:
     """单位名称 → 首字母化名（不含重名后缀）。
 
@@ -202,9 +255,12 @@ def trim_name_head(head: str) -> str:
 
 
 def last_name_person(matched: str) -> str:
-    """从「角色词 + 姓名」的整段匹配里取出姓名部分。
+    """从「角色词 + 姓名」的整段匹配里取出姓名部分（**不含**尾部去动词）。
 
     规则会连角色词一起命中（``原告：张三``），化名只需要姓名本体。
+    正则还会为了让姓名凑够字数吞掉后面的动词（``原告张三起`` → ``张三起``），
+    那是 :func:`trim_name_tail` 的事——这里刻意只剥角色词，
+    让调用方（``redact._AliasNamer.split``）能把被剥掉的动词原样留在正文里。
 
     >>> last_name_person("原告：张三")
     '张三'
