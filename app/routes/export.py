@@ -19,6 +19,7 @@ from app import models, settings
 from app.database import get_session
 from app.routes import web
 from app.services import deidentify
+from app.services import markdown_docx
 from app.services import stance as stance_mod
 
 router = APIRouter(prefix="/export")
@@ -576,10 +577,12 @@ def _url_quote(text: str) -> str:
 
 
 def _build_combined_docx(task: dict, reports: list[tuple[str, str]]) -> bytes:
-    """把三阶段渲染成 Word 文档（标题分级 + 保留段落与列表）。
+    """把三阶段渲染成 Word 文档（标题分级 + 列表 + 引用 + 表格）。
 
-    Markdown 的语法在这里做**极简**处理：``#``/``##`` 转标题、``-`` 转列表、
-    ``**粗体**`` 去标记保留文字。复杂表格不还原，避免引入不可控的排版错误。
+    Markdown → Word 的转换集中在 :mod:`app.services.markdown_docx`：``#`` 转标题、
+    ``-`` 转列表（二级缩进保留）、``**粗体**`` 转真粗体、``| … |`` 表格转**真正的
+    Word 表格**（表头加粗/跨页重复、列宽按内容分配）。之前表格被当成普通段落，
+    Word 里只剩一串竖线，已修复。
     """
     import docx
     from docx.shared import Pt
@@ -615,23 +618,7 @@ def _build_combined_docx(task: dict, reports: list[tuple[str, str]]) -> bytes:
 
     for stage, body in reports:
         document.add_heading(STAGE_TITLES.get(stage, stage), level=1)
-        for raw in body.splitlines():
-            line = raw.rstrip()
-            if not line.strip():
-                continue
-            if line.startswith("#"):
-                level = min(len(line) - len(line.lstrip("#")), 4)
-                document.add_heading(line.lstrip("#").strip(), level=min(level + 1, 4))
-            elif line.lstrip().startswith(("- ", "* ")):
-                cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line.lstrip()[2:])
-                document.add_paragraph(cleaned, style="List Bullet")
-            elif line.startswith(">"):
-                cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line.lstrip("> ").strip())
-                para = document.add_paragraph(cleaned)
-                para.runs[0].italic = True if para.runs else None
-            else:
-                cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
-                document.add_paragraph(cleaned)
+        markdown_docx.render_markdown(document, body, base_level=1)
 
     buffer = io.BytesIO()
     document.save(buffer)

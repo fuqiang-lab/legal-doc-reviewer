@@ -539,6 +539,70 @@ def test_combined_docx_is_valid_word_file(client):
     assert "不构成法律意见" in text
 
 
+def test_combined_docx_renders_markdown_table(client):
+    """法规整理阶段的 Markdown 表格必须导出成 Word 表格（回归：曾退化成竖线段落）。"""
+    tid = make_task(models.TASK_DONE, title="表格导出")
+    session = database.get_session()
+    session.add(
+        models.Report(
+            task_id=tid,
+            stage=models.STAGE_LEGAL_BASIS,
+            markdown=(
+                "| 法律 | 条文 | 要点 |\n"
+                "|---|---|---|\n"
+                "| 中华人民共和国民法典 | 第五百七十七条 | 违约责任 |\n"
+                "| 中华人民共和国民事诉讼法 | 第三十五条 | 协议管辖 |\n"
+            ),
+        )
+    )
+    session.commit()
+    session.close()
+
+    import io
+
+    import docx
+
+    resp = client.get(f"/export/task/{tid}/combined.docx")
+    assert resp.status_code == 200
+
+    document = docx.Document(io.BytesIO(resp.content))
+    assert len(document.tables) == 1, "Word 里应有一张真表格"
+    table = document.tables[0]
+    assert [c.text for c in table.rows[0].cells] == ["法律", "条文", "要点"]
+    assert table.rows[1].cells[0].text == "中华人民共和国民法典"
+    assert table.rows[2].cells[1].text == "第三十五条"
+
+    # 竖线段落不能再出现（除表头外）
+    leaked = [p.text for p in document.paragraphs if "|" in p.text]
+    assert leaked == [], f"表格内容泄漏成段落：{leaked}"
+
+
+def test_task_zip_report_docx_keeps_table(client):
+    """一键包里的分析报告与列表页「导出」同源，表格也要真实还原。"""
+    tid = make_task(models.TASK_DONE, title="表格进包")
+    session = database.get_session()
+    session.add(
+        models.Report(
+            task_id=tid,
+            stage=models.STAGE_LEGAL_BASIS,
+            markdown="| 法律 | 要点 |\n|---|---|\n| 民法典 | 违约责任 |\n",
+        )
+    )
+    session.commit()
+    session.close()
+
+    import io
+    import zipfile
+
+    import docx
+
+    resp = client.get(f"/export/task/{tid}")
+    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    document = docx.Document(io.BytesIO(zf.read("2分析报告/任务分析报告.docx")))
+    assert len(document.tables) == 1
+    assert document.tables[0].rows[1].cells[0].text == "民法典"
+
+
 def test_combined_export_only_includes_existing_stages(client):
     tid = make_task(models.TASK_DONE, title="只有一个阶段")
     session = database.get_session()
