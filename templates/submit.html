@@ -13,34 +13,40 @@
   </label>
 
   {# 立场决定后续三个阶段怎么展开：应诉思路、法规取舍都以它为准。
-     用单选框而非下拉：三个选项要各自带一句说明，下拉里放不下。 #}
+     三项横排省版面：竖排三张卡曾占掉近半屏。说明压缩成一句，选项名仍各自可读。
+     默认预选甲方（STANCE_UI_DEFAULT）；服务端兜底仍是 both，坏值不会被当成甲方。 #}
   <fieldset class="field stance-field" id="stance-field">
     <legend>分析立场</legend>
-    <p class="stance-hint">
-      案情分析、法规整理、应诉思路都会<strong>按所选立场展开</strong>：
-      站在甲方的角度，就只写甲方的主张与风险，反之亦然。
-    </p>
-    {% for value, label in stances %}
-    <label class="stance-option">
-      <input type="radio" name="stance" value="{{ value }}"
-             {% if value == default_stance %}checked{% endif %}>
-      <span class="stance-body">
-        <strong>{{ label }}</strong>
-        {% if value == 'party_a' %}
-        <span class="stance-desc">站在甲方一侧：抗辩要点、举证方向、风险都只对甲方作答；对甲方不利的法条同样列出并给出应对。</span>
-        {% elif value == 'party_b' %}
-        <span class="stance-desc">站在乙方一侧：抗辩要点、举证方向、风险都只对乙方作答；对乙方不利的法条同样列出并给出应对。</span>
-        {% else %}
-        <span class="stance-desc">甲乙双方各出一套思路并分开列出，同一争点上双方怎么打能对上；信息最全，报告篇幅也最长。</span>
-        {% endif %}
-      </span>
-    </label>
-    {% endfor %}
+    <div class="stance-options">
+      {% for value, label in stances %}
+      <label class="stance-option">
+        <input type="radio" name="stance" value="{{ value }}"
+               {% if value == default_stance %}checked{% endif %}>
+        <span class="stance-body">
+          <strong>{{ label }}</strong>
+          {% if value == 'party_a' %}
+          <span class="stance-desc">只写甲方的主张、举证与风险</span>
+          {% elif value == 'party_b' %}
+          <span class="stance-desc">只写乙方的主张、举证与风险</span>
+          {% else %}
+          <span class="stance-desc">甲乙各一套，篇幅最长</span>
+          {% endif %}
+        </span>
+      </label>
+      {% endfor %}
+    </div>
     <p class="stance-hint muted small">
-      材料里没有「甲方 / 乙方」字样时（如起诉状写的是原告、被告），由模型按最先主张或委托的一方认定为甲方，
-      并在第一阶段的「立场对应」里说明；提交后<strong>不能再改</strong>，需要换立场请重新提交。
+      无「甲方 / 乙方」字样时按最先主张或委托的一方认定为甲方；提交后<strong>不能再改</strong>，换立场请重新提交。
     </p>
   </fieldset>
+
+  {# 一个任务只按一个案件分析：混投不同案件，模型会把两案的事实、当事人与争点当成一件事。
+     这条必须用红字放在投递区正上方——埋进下面「使用前请知晓」的列表里没人看得到，
+     而一旦混投，报告就是错的，事后无法补救，只能重新提交。 #}
+  <p class="case-warn">
+    <strong>一次提交只放同一个案件的材料，不要混入其他案件。</strong>
+    每个任务只按一个案件分析：把不同案件的起诉状、证据、合同混在一起，模型会把两案的事实、当事人和争点当成一件事，法规整理与应诉思路随之错配，分析结果不可用。多个案件请分别提交，一案一个任务。
+  </p>
 
   <div class="dropzone" id="dropzone">
     <p class="dz-main">把文件拖到这里，或 <label class="linklike" for="files" id="pick-label">点击选择</label></p>

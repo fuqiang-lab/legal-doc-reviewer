@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -400,9 +401,18 @@ def test_submit_page_offers_three_stance_options(client):
         assert f'value="{value}"' in html, f"缺少选项 {value}"
         assert label in html, f"缺少选项文案 {label}"
     assert 'name="stance"' in html
-    # 默认选中双方立场
-    default_row = html[html.index('value="both"') - 200 : html.index('value="both"') + 200]
-    assert "checked" in default_row, "默认应选中「双方立场分别分析」"
+
+
+def test_submit_page_prechecks_party_a_only(client):
+    """页面预选甲方（多数委托方是甲方，省一次点击），且只能有一个 checked。
+
+    注意：预选只发生在页面上；服务端兜底仍是 both，
+    见 test_submit_without_stance_defaults_to_both —— 表单没传值时不能悄悄按甲方分析。
+    """
+    html = client.get("/").text
+    rows = re.findall(r'<input type="radio" name="stance" value="(\w+)"(.*?)>', html, re.S)
+    assert len(rows) == 3, f"应渲染 3 个立场单选项，实际 {len(rows)}"
+    assert [v for v, attrs in rows if "checked" in attrs] == ["party_a"]
 
 
 def test_submit_page_sends_stance_with_formdata(client):

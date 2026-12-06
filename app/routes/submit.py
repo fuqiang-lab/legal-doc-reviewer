@@ -26,7 +26,8 @@ def _page_context() -> dict:
         "max_files": MAX_FILES,
         "max_size_mb": MAX_SIZE_MB,
         "stances": [(value, stance_mod.STANCE_LABELS[value]) for value in stance_mod.STANCES],
-        "default_stance": stance_mod.STANCE_DEFAULT,
+        # 页面上预选甲方；服务端兜底仍是 both（见 stance.STANCE_DEFAULT 的注释）
+        "default_stance": stance_mod.STANCE_UI_DEFAULT,
     }
 
 

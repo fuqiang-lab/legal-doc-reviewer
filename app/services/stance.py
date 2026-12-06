@@ -27,6 +27,10 @@ STANCE_PARTY_A = "party_a"
 STANCE_PARTY_B = "party_b"
 STANCE_BOTH = "both"
 STANCE_DEFAULT = STANCE_BOTH
+# 提交页**预选**哪一项，与上面的兜底值是两件事：
+# 页面上默认选中甲方（多数委托方是甲方，省一次点击）；
+# 而 ``normalize_stance`` 的兜底仍是 both —— 表单没传/传坏值时不能悄悄按甲方分析。
+STANCE_UI_DEFAULT = STANCE_PARTY_A
 STANCES = (STANCE_PARTY_A, STANCE_PARTY_B, STANCE_BOTH)
 
 # 中文标签：页面、报告、导出共用一套，免得同一个立场在不同地方叫法不一致

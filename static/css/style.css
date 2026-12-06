@@ -247,6 +247,20 @@ button:disabled { opacity: .6; cursor: default; }
 .notice-error { background: var(--danger-soft); border: 1px solid #f3c1c7; color: #7d1e28; }
 .notice-ok { background: var(--ok-soft); border: 1px solid #bfe0ca; color: #17532f; }
 
+/* 案件混投警示（提交页投递区正上方）：红字而不是 .notice-error 色块，
+   左侧压一条粗红边强调「这条能毁掉整份报告」，同时不与下面的黄色提示块抢注意力。 */
+.case-warn {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  background: var(--danger-soft);
+  border: 1px solid #f3c1c7;
+  border-left: 4px solid var(--danger);
+  border-radius: 8px;
+  color: var(--danger);
+  font-size: 13px;
+}
+.case-warn strong { color: #8f1f2b; margin-right: 2px; }
+
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .table th, .table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .table th { color: var(--muted); font-weight: 600; font-size: 12px; background: #fafbfc; }
@@ -382,28 +396,42 @@ button:disabled { opacity: .6; cursor: default; }
 .stage-export { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
 
 /* ---------- 提交页：分析立场 ----------
-   单选项每行一条、整行可点：选项说明较长，横排会在窄屏挤成一列单字。
-   原生 radio 保留（可键盘操作、可读到 labels），只隐藏外观。 */
-.stance-field { border: 0; padding: 0; margin: 0 0 14px; }
+   三项横排（auto-fit，窄屏自动落到单列）：竖排三张卡连同两段说明曾占掉近半屏，
+   而这一栏只是「选一个立场」，不值得。整块可点；原生 radio 保留（可键盘操作、可读到 labels），
+   只隐藏外观。 */
+.stance-field { border: 0; padding: 0; margin: 0 0 12px; }
 .stance-field legend {
   display: block; font-size: 12px; color: var(--muted);
   margin-bottom: 6px; padding: 0;
 }
-.stance-hint { margin: 0 0 10px; font-size: 12px; color: var(--muted); }
+.stance-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
+  gap: 6px;
+}
+.stance-hint { margin: 6px 0 0; font-size: 12px; color: var(--muted); }
 .stance-option {
-  display: flex; gap: 10px; align-items: flex-start;
+  display: flex; gap: 6px; align-items: flex-start;
   border: 1px solid var(--line); border-radius: 8px;
-  padding: 9px 12px; margin-bottom: 6px; cursor: pointer;
+  padding: 6px 10px; cursor: pointer;
   background: #fff;
 }
 .stance-option:hover { background: #fafcfe; border-color: #c7d6e4; }
-.stance-option input { margin-top: 4px; flex: 0 0 auto; }
+.stance-option input { margin: 3px 0 0; flex: 0 0 auto; }
 .stance-option:has(input:checked) {
   border-color: var(--brand); background: var(--brand-soft);
 }
-.stance-body { flex: 1 1 auto; min-width: 0; font-size: 13px; }
-.stance-body strong { display: block; font-weight: 600; margin-bottom: 2px; }
-.stance-desc { display: block; font-size: 12px; color: var(--muted); line-height: 1.5; }
+/* 说明文字是 <span>，会被全局 `.field span`（0,1,1）压住字号与下边距，
+   这里用 `.stance-field .xxx`（0,2,0）提权，顺手把 margin 归零免得白占高度。 */
+.stance-field .stance-body {
+  flex: 1 1 auto; min-width: 0;
+  margin: 0; font-size: 13px; line-height: 1.4; color: var(--ink);
+}
+.stance-field .stance-body strong { display: block; font-weight: 600; }
+.stance-field .stance-desc {
+  display: block; margin: 0;
+  font-size: 12px; color: var(--muted); line-height: 1.35;
+}
 
 /* ---------- 行内表单/操作 ---------- */
 .inline-form { display: inline; }
