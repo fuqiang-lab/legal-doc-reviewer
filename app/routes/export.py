@@ -31,6 +31,15 @@ STAGE_TITLES = {
 
 DISCLAIMER = "本报告由系统基于脱敏后文本自动生成，为辅助分析结果，不构成法律意见，请结合原件人工复核。"
 
+# 一键导出包的固定结构（用户指定）：
+#   1附件原文/…、2分析报告/任务分析报告.docx、3脱敏附件/….masked.…
+# 多个任务同包时，各目录下再加一层 task_<编号>/ 分隔。
+DIR_ORIGINALS = "1附件原文"
+DIR_REPORTS = "2分析报告"
+DIR_MASKED = "3脱敏附件"
+REPORT_DOCX_NAME = "任务分析报告.docx"
+NOTICE_NAME = "导出说明.txt"
+
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() + "Z" if value else None
@@ -84,8 +93,13 @@ def _task_payload(task: models.Task) -> dict:
 def build_task_zip(task_ids: list[int] | None = None) -> bytes:
     """把任务导出为 ZIP 字节流。``task_ids=None`` 表示全部任务。
 
-    一个压缩包给齐三样东西：分析报告（.docx）、上传原件、脱敏副本（``masked/``）。
-    用户只需要下单一次，原件留在本地、脱敏件拿去外发。
+    包内结构固定为三个目录（用户指定），**不再输出各阶段 Markdown**，报告只有 .docx：
+
+    * ``1附件原文/``：上传原件，含未脱敏信息，只在本地使用；
+    * ``2分析报告/任务分析报告.docx``：三步分析合并的 Word；
+    * ``3脱敏附件/``：脱敏副本，可提交给云端模型 / 在线 Agent。
+
+    多个任务同包时，各目录下多一层 ``task_<编号>/``。
     """
     session = get_session()
     try:
@@ -118,29 +132,21 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
                 "notice": (
                     "报告基于脱敏后文本生成；人名、公司名已按拼音首字母替换（张三 → ZS、华南公司 → HNGS，"
                     "首字母相同追加 _A/_B 区分）。"
-                    "附件为上传原件，含未脱敏的原始信息，请按保密要求保管。"
+                    "1附件原文/ 下为上传原件，含未脱敏的原始信息，请按保密要求保管。"
                 ),
             }
             zf.writestr("tasks.json", json.dumps(manifest, ensure_ascii=False, indent=2))
 
             summaries: list[dict] = []
+            multi = len(tasks) > 1
 
             for task in tasks:
-                stance_label = stance_mod.stance_label(getattr(task, "stance", None))
-                for report in task.reports:
-                    title = STAGE_TITLES.get(report.stage, report.stage)
-                    safe_title = title.replace("、", "_").replace(" ", "_")
-                    zf.writestr(
-                        f"reports/task_{task.id}_{report.stage}_{safe_title}.md",
-                        f"# 任务 #{task.id}　{task.title}\n\n"
-                        f"- 分析立场：{stance_label}\n\n"
-                        f"## {title}\n\n{report.markdown}\n",
-                    )
+                prefix = f"task_{task.id}/" if multi else ""
 
-                # 三阶段合并的 Word：包里唯一的"成品报告"，用户解压后直接找得到。
+                # 分析报告：包里唯一的成品报告，只有 .docx 一种格式
                 docx_name, docx_error = "", ""
                 if task.reports:
-                    docx_name = f"reports/task_{task.id}_{_safe_name(task.title)}_分析报告.docx"
+                    docx_name = f"{DIR_REPORTS}/{prefix}{REPORT_DOCX_NAME}"
                     try:
                         zf.writestr(
                             docx_name,
@@ -150,7 +156,7 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
                         docx_error = str(exc)
                         zf.writestr(
                             f"{docx_name}.ERROR.txt",
-                            f"分析报告渲染失败：{exc}\n报告 Markdown 仍在 reports/ 目录下。",
+                            f"分析报告渲染失败：{exc}\n阶段内容见 tasks.json 的 reports 字段。",
                         )
                         docx_name = ""
                 else:
@@ -158,25 +164,23 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
 
                 originals = 0
                 for att in task.attachments:
+                    entry = f"{DIR_ORIGINALS}/{prefix}{_plain_zip_name(att.filename)}"
                     if not att.stored_path:
                         continue
                     src = Path(att.stored_path)
                     if not src.exists():
                         zf.writestr(
-                            f"attachments/task_{task.id}/{att.filename}.MISSING.txt",
+                            f"{entry}.MISSING.txt",
                             "原件在导出时已不存在（可能被清理或 store_original 已关闭）。",
                         )
                         continue
                     try:
-                        zf.write(src, f"attachments/task_{task.id}/{att.filename}")
+                        zf.write(src, entry)
                         originals += 1
                     except OSError as exc:
-                        zf.writestr(
-                            f"attachments/task_{task.id}/{att.filename}.READ_ERROR.txt",
-                            f"读取原件失败：{exc}",
-                        )
+                        zf.writestr(f"{entry}.READ_ERROR.txt", f"读取原件失败：{exc}")
 
-                # 脱敏副本同包给出：要外发给云端时只取 masked/ 目录即可。
+                # 脱敏副本同包给出：要外发给云端时只取 3脱敏附件/ 即可
                 masked_count = 0
                 masked_missing: list[str] = []
                 for att in task.attachments:
@@ -185,7 +189,10 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
                         masked_missing.append(f"{att.filename}：{att.masked_error or '未生成脱敏副本'}")
                         continue
                     try:
-                        zf.write(masked_src, f"masked/task_{task.id}/{_safe_zip_name(att.filename)}")
+                        zf.write(
+                            masked_src,
+                            f"{DIR_MASKED}/{prefix}{_safe_zip_name(att.filename)}",
+                        )
                         masked_count += 1
                     except OSError as exc:
                         masked_missing.append(f"{att.filename}：读取失败（{exc}）")
@@ -202,7 +209,7 @@ def build_task_zip(task_ids: list[int] | None = None) -> bytes:
                     }
                 )
 
-            zf.writestr("导出说明.txt", _build_export_notice(summaries))
+            zf.writestr(NOTICE_NAME, _build_export_notice(summaries))
     finally:
         session.close()
 
@@ -214,10 +221,11 @@ def _build_export_notice(summaries: list[dict]) -> str:
     lines = [
         "导出说明",
         "",
-        "本次导出一次给齐三样东西：",
-        "1. 分析报告（.docx）：三步分析合并的 Word，见各任务的 reports/…_分析报告.docx；",
-        "2. 上传原件：attachments/task_<编号>/ 下，含未脱敏的原始信息，只在本地使用，切勿外发；",
-        "3. 脱敏附件：masked/task_<编号>/ 下，可提交给云端模型 / 在线 Agent 继续处理。",
+        "本次导出按三个目录组织：",
+        f"1. {DIR_ORIGINALS}/：上传原件，含未脱敏的原始信息，只在本地使用，切勿外发；",
+        f"2. {DIR_REPORTS}/{REPORT_DOCX_NAME}：三步分析合并的 Word 报告；",
+        f"3. {DIR_MASKED}/：脱敏副本，可提交给云端模型 / 在线 Agent 继续处理。",
+        "多个任务同包导出时，各目录下还有一层 task_<编号>/ 分隔。",
         "",
         "脱敏口径：身份证、手机号、银行卡等替换为 [类型#序号] 占位符；",
         "人名替换为拼音首字母化名（张三 → ZS，首字母相同加 _A/_B）；",
@@ -232,8 +240,8 @@ def _build_export_notice(summaries: list[dict]) -> str:
             lines.append(f"- 分析报告：{s['report']}")
         else:
             lines.append(f"- 分析报告：未包含（{s['report_error'] or '该任务尚无分析结果'}）")
-        lines.append(f"- 上传原件：{s['originals']} 个（attachments/task_{s['id']}/）")
-        lines.append(f"- 脱敏附件：{s['masked']} 个（masked/task_{s['id']}/）")
+        lines.append(f"- 上传原件：{s['originals']} 个")
+        lines.append(f"- 脱敏附件：{s['masked']} 个")
         for miss in s["masked_missing"]:
             lines.append(f"  · 未生成脱敏副本：{miss}")
     return "\n".join(lines)
@@ -341,6 +349,11 @@ def download_masked_attachment(task_id: int, attachment_id: int) -> Response:
 def _safe_zip_name(filename: str) -> str:
     """ZIP 条目名净化：只取文件名部分，防止 ``../../x`` 之类的路径穿越。"""
     return Path(deidentify.masked_name(filename)).name or "附件"
+
+
+def _plain_zip_name(filename: str) -> str:
+    """ZIP 条目名净化（保留原名、不加 .masked）：原件条目用。"""
+    return Path(filename or "").name or "附件"
 
 
 def _combined_docx_bytes(task_id: int) -> bytes | None:

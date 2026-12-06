@@ -465,24 +465,25 @@ def main() -> int:  # noqa: PLR0915
         names = zf.namelist()
         broken = zf.testzip()
         manifest = json.loads(zf.read("tasks.json").decode("utf-8"))
-        has_reports = any(n.startswith("reports/") and n.endswith(".md") for n in names)
-        has_attachments = any(n.startswith("attachments/") for n in names)
+        has_attachments = any(n.startswith("1附件原文/") for n in names)
         # 一键包必须同时有：分析报告 docx、原件、脱敏副本、说明文件
-        has_docx = any(n.startswith("reports/") and n.endswith("_分析报告.docx") for n in names)
-        has_masked = any(n.startswith("masked/") for n in names)
+        has_docx = any(n.startswith("2分析报告/") and n.endswith(".docx") for n in names)
+        has_masked = any(n.startswith("3脱敏附件/") for n in names)
         has_notice = "导出说明.txt" in names
+        no_markdown = not any(n.endswith(".md") for n in names)
     record(
         "A8",
         "tasks.json" in names
-        and has_reports
         and has_attachments
         and has_docx
         and has_masked
         and has_notice
+        and no_markdown
         and broken is None,
-        f"ZIP {len(zip_bytes)} 字节，{manifest['task_count']} 个任务，报告={has_reports}，"
-        f"附件原件={has_attachments}，报告docx={has_docx}，脱敏副本={has_masked}，"
-        f"说明={has_notice}，完整性校验={'通过' if broken is None else '损坏'}",
+        f"ZIP {len(zip_bytes)} 字节，{manifest['task_count']} 个任务，"
+        f"1附件原文={has_attachments}，2分析报告docx={has_docx}，3脱敏附件={has_masked}，"
+        f"说明={has_notice}，无Markdown报告={no_markdown}，"
+        f"完整性校验={'通过' if broken is None else '损坏'}",
     )
 
     # ---------------------------------------------------------------- A2

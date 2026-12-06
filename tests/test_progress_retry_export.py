@@ -376,13 +376,14 @@ def test_task_zip_export_still_works(client):
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
     names = zf.namelist()
     assert "tasks.json" in names
-    assert any(n.startswith("reports/") and n.endswith(".md") for n in names)
+    assert "2分析报告/任务分析报告.docx" in names
+    assert not any(n.endswith(".md") for n in names), f"不应再输出 Markdown 报告：{names}"
     manifest = json.loads(zf.read("tasks.json").decode("utf-8"))
     assert manifest["task_count"] == 1
 
 
 def test_task_zip_also_contains_merged_docx(client):
-    """「原件 + 全部数据」ZIP 里也要有合并后的 Word，和脱敏附件包口径一致。"""
+    """一键包里的分析报告就是那一份 Word。"""
     tid = _task_with_reports()
     resp = client.get(f"/export/task/{tid}")
     assert resp.status_code == 200
@@ -394,8 +395,8 @@ def test_task_zip_also_contains_merged_docx(client):
 
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
     names = zf.namelist()
-    docx_names = [n for n in names if n.startswith("reports/") and n.endswith("_分析报告.docx")]
-    assert len(docx_names) == 1, f"reports/ 下应有且仅有一份合并 Word：{names}"
+    docx_names = [n for n in names if n.endswith(".docx")]
+    assert docx_names == ["2分析报告/任务分析报告.docx"], f"报告只应有这一份 docx：{names}"
 
     document = docx.Document(io.BytesIO(zf.read(docx_names[0])))
     text = "\n".join(p.text for p in document.paragraphs)
@@ -418,6 +419,26 @@ def test_task_zip_skips_docx_when_no_reports(client):
     names = zipfile.ZipFile(io.BytesIO(resp.content)).namelist()
     assert "tasks.json" in names
     assert not any(n.endswith(".docx") for n in names)
+    assert not any(n.startswith("2分析报告/") for n in names), "没有报告时不该建空的报告目录"
+
+
+def test_task_zip_uses_numbered_chinese_folders(client, tmp_path):
+    """包内结构固定：1附件原文 / 2分析报告 / 3脱敏附件。"""
+    tid, _att_id = _task_with_masked_copy(tmp_path)
+    _add_three_stage_reports(tid)
+
+    import io
+    import zipfile
+
+    resp = client.get(f"/export/task/{tid}")
+    names = zipfile.ZipFile(io.BytesIO(resp.content)).namelist()
+
+    assert "1附件原文/起诉状.docx" in names, names
+    assert "2分析报告/任务分析报告.docx" in names, names
+    assert "3脱敏附件/起诉状.masked.docx" in names, names
+    # 旧结构（英文目录 + md 报告）不得再出现
+    for legacy in ("reports/", "attachments/", "masked/"):
+        assert not any(n.startswith(legacy) for n in names), f"旧目录仍在：{legacy}"
 
 
 def test_task_zip_bundles_report_originals_and_masked(client, tmp_path):
@@ -435,14 +456,13 @@ def test_task_zip_bundles_report_originals_and_masked(client, tmp_path):
     zf = zipfile.ZipFile(io.BytesIO(resp.content))
     names = zf.namelist()
 
-    assert any(n.endswith("_分析报告.docx") for n in names), names
-    assert any(n.startswith("attachments/") for n in names), "原件必须进包"
-    masked_names = [n for n in names if n.startswith("masked/")]
+    assert "2分析报告/任务分析报告.docx" in names, names
+    masked_names = [n for n in names if n.startswith("3脱敏附件/")]
     assert masked_names, "脱敏副本必须进包"
     assert "导出说明.txt" in names
 
     notice = zf.read("导出说明.txt").decode("utf-8")
-    assert "分析报告" in notice and "原件" in notice and "masked/" in notice
+    assert "分析报告" in notice and "原件" in notice and "3脱敏附件/" in notice
 
     masked_text = "\n".join(
         p.text for p in docx.Document(io.BytesIO(zf.read(masked_names[0]))).paragraphs
@@ -450,10 +470,10 @@ def test_task_zip_bundles_report_originals_and_masked(client, tmp_path):
     assert "张三" not in masked_text
     assert "13812345678" not in masked_text
 
-    original = [n for n in names if n.startswith("attachments/")][0]
+    original = [n for n in names if n.startswith("1附件原文/")][0]
     assert "张三" in "\n".join(
         p.text for p in docx.Document(io.BytesIO(zf.read(original))).paragraphs
-    ), "attachments/ 下应是原件，不能拿脱敏件冒充"
+    ), "1附件原文/ 下应是原件，不能拿脱敏件冒充"
 
 
 # --------------------------------------------------------------------------- #

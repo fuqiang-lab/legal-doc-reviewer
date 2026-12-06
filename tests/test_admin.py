@@ -917,8 +917,7 @@ def test_a8_export_zip_contains_json_reports_and_attachments(client, tmp_path):
     with zipfile.ZipFile(buffer) as zf:
         names = zf.namelist()
         assert "tasks.json" in names
-        assert any(n.startswith("reports/") and n.endswith(".md") for n in names)
-        assert any(n.startswith("attachments/") for n in names)
+        assert any(n.startswith("1附件原文/") for n in names)
         assert zf.testzip() is None, "ZIP 应可正常解压校验"
 
         manifest = json.loads(zf.read("tasks.json").decode("utf-8"))
@@ -930,13 +929,11 @@ def test_a8_export_zip_contains_json_reports_and_attachments(client, tmp_path):
         assert task_json["redactions"][0]["placeholder"] == "[身份证#1]"
         assert len(task_json["reports"]) == 3
 
-        md_names = [n for n in names if n.startswith("reports/") and n.endswith(".md")]
-        assert len(md_names) == 3, f"三阶段报告都应导出：{md_names}"
-        # 三阶段合并的 Word 也随包给出（与脱敏附件包口径一致）
-        docx_names = [n for n in names if n.startswith("reports/") and n.endswith("_分析报告.docx")]
-        assert len(docx_names) == 1, f"应有一份合并 Word：{names}"
+        # 只留 .docx 报告，不再输出各阶段 Markdown
+        assert not any(n.endswith(".md") for n in names), f"不应再有 Markdown 报告：{names}"
+        assert "2分析报告/任务分析报告.docx" in names
         assert not any(n.endswith(".ERROR.txt") for n in names)
-        attachment_names = [n for n in names if n.startswith("attachments/")]
+        attachment_names = [n for n in names if n.startswith("1附件原文/")]
         assert any(n.endswith("起诉状.docx") for n in attachment_names)
         assert zf.read(attachment_names[0]) == b"fake-docx-bytes"
 

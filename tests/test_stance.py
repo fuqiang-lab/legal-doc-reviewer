@@ -488,15 +488,15 @@ def test_exports_carry_stance(client, tmp_path):
 
     label = stance_mod.STANCE_LABELS["party_b"]
 
-    # ZIP 的 tasks.json + 单阶段 md
+    # ZIP 的 tasks.json + 分析报告（包里只出 .docx，不再输出 Markdown）
+    import docx as _docx
+
     with zipfile.ZipFile(io.BytesIO(client.get(f"/export/task/{tid}").content)) as zf:
         manifest = json.loads(zf.read("tasks.json").decode("utf-8"))
-        report_md = zf.read(
-            next(n for n in zf.namelist() if n.startswith("reports/") and "summarize" in n)
-        ).decode("utf-8")
+        report_docx = zf.read("2分析报告/任务分析报告.docx")
     assert manifest["tasks"][0]["stance"] == "party_b"
     assert manifest["tasks"][0]["stance_label"] == label
-    assert label in report_md
+    assert any(label in p.text for p in _docx.Document(io.BytesIO(report_docx)).paragraphs)
 
     # 合并导出
     assert label in client.get(f"/export/task/{tid}/combined.md").text
