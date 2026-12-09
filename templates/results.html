@@ -50,7 +50,14 @@
     <tr data-task-id="{{ task.id }}">
       <td class="mono">{{ task.id }}</td>
       <td class="col-title">
-        <a href="/results/{{ task.id }}" class="title-link" title="{{ task.title }}">{{ task.title }}</a>
+        <div class="title-cell">
+          <a href="/results/{{ task.id }}" class="title-link" title="{{ task.title }}">{{ task.title }}</a>
+          {# 份数徽标：块状元素，不会被标题列的省略号吃掉。旧做法把「等 N 份」
+             拼在标题尾部，名字一长后缀就被切掉，等于没标多文件。 #}
+          {% if task.count_badge %}
+          <span class="badge badge-count" title="本任务包含 {{ task.attachments|length }} 个附件">{{ task.count_badge }}</span>
+          {% endif %}
+        </div>
         {% if task.note %}<div class="muted small note-clamp" title="{{ task.note }}">{{ task.note }}</div>{% endif %}
       </td>
       <td><span class="badge badge-stance-{{ task.stance }}">{{ stance_labels[task.stance] }}</span></td>

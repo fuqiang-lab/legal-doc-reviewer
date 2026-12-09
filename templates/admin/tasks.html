@@ -73,7 +73,12 @@
         </td>
         <td class="mono">{{ t.id }}</td>
         <td class="col-title">
-          <a href="/results/{{ t.id }}" class="title-link" title="{{ t.title }}">{{ t.title }}</a>
+          <div class="title-cell">
+            <a href="/results/{{ t.id }}" class="title-link" title="{{ t.title }}">{{ t.title }}</a>
+            {% if t.count_badge %}
+            <span class="badge badge-count" title="本任务包含 {{ t.attachment_count }} 个附件">{{ t.count_badge }}</span>
+            {% endif %}
+          </div>
         </td>
         <td><span class="badge badge-{{ t.status }}">{{ status_text[t.status] }}</span></td>
         <td class="mono">{{ t.attachment_count }}</td>

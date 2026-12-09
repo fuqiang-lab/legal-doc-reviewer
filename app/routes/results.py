@@ -13,6 +13,7 @@ from app import models
 from app.database import get_session
 from app.routes import web
 from app.services import stance as stance_mod
+from app.services import task_title as task_title_mod
 from app.services.pipeline import build_warnings_block
 from app.services.queue_worker import get_worker
 
@@ -139,28 +140,32 @@ def list_results(request: Request, status: str = "") -> HTMLResponse:
             query = query.where(models.Task.status == status)
         tasks = session.scalars(query).all()
         # 会话关闭后懒加载不可用，这里先取出模板需要的派生数据
-        rows = [
-            {
-                "id": t.id,
-                "title": t.title,
-                "status": t.status,
-                "note": t.note,
-                "stance": stance_mod.normalize_stance(getattr(t, "stance", None)),
-                "redaction_count": t.redaction_count,
-                "created_at": t.created_at,
-                "duration": _duration(t),
-                # 有任一阶段报告才显示可点击的「导出」按钮
-                "has_report": bool(t.reports),
-                "attachments": [
-                    {
-                        "filename": a.filename,
-                        "extract_status": a.extract_status,
-                    }
-                    for a in t.attachments
-                ],
-            }
-            for t in tasks
-        ]
+        rows = []
+        for t in tasks:
+            filenames = [a.filename for a in t.attachments]
+            rows.append(
+                {
+                    "id": t.id,
+                    "title": t.title,
+                    # 多文件任务的份数徽标（单文件/手填名称时为空串）
+                    "count_badge": task_title_mod.count_badge(t.title, filenames),
+                    "status": t.status,
+                    "note": t.note,
+                    "stance": stance_mod.normalize_stance(getattr(t, "stance", None)),
+                    "redaction_count": t.redaction_count,
+                    "created_at": t.created_at,
+                    "duration": _duration(t),
+                    # 有任一阶段报告才显示可点击的「导出」按钮
+                    "has_report": bool(t.reports),
+                    "attachments": [
+                        {
+                            "filename": a.filename,
+                            "extract_status": a.extract_status,
+                        }
+                        for a in t.attachments
+                    ],
+                }
+            )
     finally:
         session.close()
 

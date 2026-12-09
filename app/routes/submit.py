@@ -10,6 +10,7 @@ from app.database import get_session
 from app.routes import web
 from app.services import redact_rules
 from app.services import stance as stance_mod
+from app.services import task_title as task_title_mod
 from app.services.extract import is_supported
 from app.services.queue_worker import get_worker
 
@@ -79,16 +80,22 @@ async def submit(
     session = get_session()
     try:
         # 立场非法/未提交一律收敛为 both，不因拼错就 500；原值不可读时只在这里兜底。
+        # 标题优先级：用户填写 → 第一个附件名（多文件）→ 分析任务 #编号。
+        # 份数**不进标题字符串**，由结果列表按附件数渲染成徽标（task_title.count_badge），
+        # 免得名字一长后缀就被标题列的省略号吃掉。
+        # 前两条入库前就能算出来，因此只 commit 一次；只有退到编号时才需要第二次
+        # commit（编号要等 id 生成），而不带编号的标题会让结果列表一排「未命名」。
         task = models.Task(
-            title=(title or "").strip()[:200] or "（未命名任务）",
+            title=task_title_mod.derive_title(title, [f.filename for f in real_files]),
             status=models.TASK_PENDING,
             client_ip=ip,
             stance=stance_mod.normalize_stance(stance),
         )
         session.add(task)
         session.commit()
-        task.title = task.title if title.strip() else f"分析任务 #{task.id}"
-        session.commit()
+        if not task.title:
+            task.title = task_title_mod.truncate_title(f"分析任务 #{task.id}")
+            session.commit()
         task_id = task.id
 
         saved: list[int] = []

@@ -485,6 +485,35 @@ button:disabled { opacity: .6; cursor: default; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- 案件名称单元格：标题 + 份数徽标 ----------
+   用 flex 让标题可伸缩、徽标固定宽度：
+   `min-width: 0` 是必需的 —— 否则 flex 项默认 min-width:auto 会按内容撑开，
+   标题不省略、反而把徽标挤出单元格（和附件的 .att-name 同一个坑）。
+   徽标 flex:none 且不参与省略，所以名字再长也一定看得见「N 份」。 */
+.title-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.title-cell .title-link {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.title-cell .badge-count {
+  flex: 0 0 auto;
+}
+
+.badge-count {
+  background: #eaf1fb;
+  color: #2a5db0;
+  border: 1px solid #cfe0f7;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .note-clamp {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -521,6 +550,8 @@ button:disabled { opacity: .6; cursor: default; }
 .table-tasks .col-ops { width: 9rem; }
 .table-tasks td, .table-tasks th { overflow: hidden; }
 .table-tasks .row-actions { flex-wrap: nowrap; }
+/* 后台任务表也复用 .title-cell（份数徽标），布局规则同上 */
+.table-tasks .title-cell { max-width: 100%; }
 
 .bulk-bar {
   display: flex;

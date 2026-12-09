@@ -58,6 +58,11 @@ def client(monkeypatch):
         session = database.get_session()
         seed_active_model(session, model="fake-model")
         session.close()
+        # 限流器是模块级单例、按 IP 计数，TestClient 的 host 恒为 "testclient"；
+        # 整个测试会话里所有用例共用同一桶，累计到 10 次就会误报 429。
+        from app.routes import web as web_mod
+
+        web_mod.submit_limiter.reset()
         yield c
     queue_worker.stop_worker()
     database.reset_engine()

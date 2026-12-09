@@ -13,6 +13,7 @@ from app import auth, crypto, models, settings as app_settings
 from app.database import get_session
 from app.routes import web
 from app.services import law_index, model_store, redact_rules, task_admin
+from app.services import task_title as task_title_mod
 from app.services.llm_client import http_call_llm
 from app.services.pipeline import get_settings_row, load_prompts
 
@@ -498,19 +499,23 @@ def tasks_page(request: Request, status: str = ""):
         if status in models.TASK_STATUSES:
             query = query.where(models.Task.status == status)
         rows = session.scalars(query).all()
-        items = [
-            {
-                "id": t.id,
-                "title": t.title,
-                "status": t.status,
-                "created_at": t.created_at,
-                "attachment_count": len(t.attachments),
-                "report_count": len(t.reports),
-                "deletable": t.status != models.TASK_RUNNING,
-                "tokens_used": t.tokens_used,
-            }
-            for t in rows
-        ]
+        items = []
+        for t in rows:
+            filenames = [a.filename for a in t.attachments]
+            items.append(
+                {
+                    "id": t.id,
+                    "title": t.title,
+                    # 与结果列表同一套徽标口径，避免两处显示不一致
+                    "count_badge": task_title_mod.count_badge(t.title, filenames),
+                    "status": t.status,
+                    "created_at": t.created_at,
+                    "attachment_count": len(t.attachments),
+                    "report_count": len(t.reports),
+                    "deletable": t.status != models.TASK_RUNNING,
+                    "tokens_used": t.tokens_used,
+                }
+            )
         failed_count = sum(1 for i in items if i["status"] == models.TASK_FAILED)
     finally:
         session.close()
